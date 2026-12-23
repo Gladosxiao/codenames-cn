@@ -1,0 +1,11 @@
+{
+  "port": 8080,
+  "host": "0.0.0.0",
+  "basePath": "",
+  "openBrowser": true,
+  "persistState": true,
+  "redPassword": "请改成红队密码至少4位",
+  "bluePassword": "请改成蓝队密码至少4位",
+  "hostPassword": "请改成控制台密码至少4位",
+  "hostKey": "首次启动会自动生成随机免密链接密钥"
+}

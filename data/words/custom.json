@@ -1,0 +1,11 @@
+{
+  "id": "custom",
+  "name": "自定义词包",
+  "badge": "自定义",
+  "category": "custom",
+  "adult": false,
+  "defaultMix": "off",
+  "preserveWords": true,
+  "description": "在电脑控制台「词包与开局」中编辑并保存，支持公司黑话、朋友外号、内部梗。",
+  "words": []
+}

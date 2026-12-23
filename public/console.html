@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>电脑控制台 · 行动代号</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23172234'/%3E%3Cpath d='M32 8a24 24 0 010 48z' fill='%23f8543a'/%3E%3Cpath d='M32 8a24 24 0 000 48z' fill='%2300a3d8'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+
+  <!-- 控制台登录 -->
+  <div id="hostLoginView" class="hidden" style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:radial-gradient(900px 500px at 50% 0,rgba(0,163,216,.16),transparent),#0e1521">
+    <div class="panel" style="width:100%;max-width:420px;padding:26px" id="hostLoginCard">
+      <div class="row mb12">
+        <div class="role-icon ri-gold" style="width:44px;height:44px;font-size:22px">🖥️</div>
+        <div>
+          <div style="font-size:20px;font-weight:900">电脑控制台解锁</div>
+          <div class="tiny muted">主持人裁判专用 · 请只在电脑显示器使用</div>
+        </div>
+      </div>
+      <form id="hostLoginForm" class="col" autocomplete="off">
+        <label class="field">
+          <span class="field-label">控制台密码</span>
+          <div class="pw-wrap">
+            <input type="password" class="input" id="hostPasswordInput" placeholder="输入控制台密码（config.json 中 hostPassword）" autocomplete="current-password" enterkeyhint="go">
+            <button type="button" class="pw-eye" id="hostPwEye">👁</button>
+          </div>
+        </label>
+        <div id="hostLoginError" class="notice-box notice-danger hidden"></div>
+        <button type="submit" class="btn btn-primary btn-lg btn-block" id="btnHostLogin">进入控制台</button>
+      </form>
+      <div class="notice-box notice-info tiny mt16">
+        本机首次启动默认会打开带 <code>?key=</code> 的免密链接自动登录。也可在电脑启动黑窗口里查看控制台密码。
+        <div class="mt8"><a href="./">← 返回入口导航页</a></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 控制台主界面 -->
+  <div id="hostApp" class="console-page hidden">
+    <header class="console-topbar">
+      <div class="row wrap">
+        <div class="console-logo">行动代号 <span style="color:#64748b;font-weight:400">/</span> 控制台</div>
+        <span class="console-tag">主持人专用 · 勿投到投影</span>
+        <span class="badge badge-dark" id="hdrRound">第 1 局</span>
+        <span class="badge badge-red" id="hdrTurn">红队回合</span>
+        <span class="badge badge-dark" id="hdrStage">待线索</span>
+      </div>
+      <div class="row wrap">
+        <span class="badge badge-dark" id="hdrRedCap" title="红队队长手机连接状态"><span class="dot dot-gray"></span>红队长离线</span>
+        <span class="badge badge-dark" id="hdrBlueCap" title="蓝队队长手机连接状态"><span class="dot dot-gray"></span>蓝队长离线</span>
+        <span class="badge badge-green" id="hostConnBadge">已连接</span>
+        <button type="button" class="btn btn-gold" id="btnOpenScreen">📺 打开投影大屏</button>
+        <button type="button" class="btn btn-blue" id="btnInviteModal">📱 邀请队长扫码</button>
+        <button type="button" class="btn btn-outline btn-sm" id="btnHostFull">全屏</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnHostLogout">退出</button>
+      </div>
+    </header>
+
+    <div class="console-toolbar">
+      <div class="toolbar-group">
+        <button type="button" class="btn btn-outline" id="btnUndo" title="撤销上一步（Ctrl+Z）">↶ 撤销 <span class="badge badge-dark" id="undoBadge">0</span></button>
+        <button type="button" class="btn btn-outline btn-sm" id="btnRedo" title="重做（Ctrl+Shift+Z）">↷</button>
+        <button type="button" class="btn btn-outline" id="btnEndTurn">换人 / 结束回合</button>
+        <button type="button" class="btn btn-warn" id="btnTogglePause" style="background:rgba(251,191,36,.15);border-color:rgba(251,191,36,.45);color:#fde68a">暂停游戏</button>
+      </div>
+
+      <div class="toolbar-group" style="background:rgba(255,255,255,0.04);padding:4px 8px;border-radius:10px;border:1px solid var(--line)">
+        <span class="mono bold" id="toolbarTimer" style="font-size:20px;min-width:62px;text-align:center">01:30</span>
+        <button type="button" class="btn btn-sm btn-primary" id="btnTimerStart" title="开始计时">▶</button>
+        <button type="button" class="btn btn-sm btn-outline" id="btnTimerPause" title="暂停计时">⏸</button>
+        <button type="button" class="btn btn-sm btn-outline" id="btnTimerReset" title="重置为默认秒数">↺</button>
+        <button type="button" class="btn btn-sm btn-outline" id="btnTimerAdd30">+30s</button>
+      </div>
+
+      <div class="toolbar-group">
+        <span class="tiny muted">先手</span>
+        <div class="seg" id="startTeamSeg">
+          <button type="button" class="seg-btn" data-st="random">随机</button>
+          <button type="button" class="seg-btn" data-st="red">红先</button>
+          <button type="button" class="seg-btn" data-st="blue">蓝先</button>
+          <button type="button" class="seg-btn" data-st="alternate">轮换</button>
+        </div>
+        <button type="button" class="btn btn-primary" id="btnQuickNew">🎲 开新一局</button>
+        <div class="dropdown">
+          <button type="button" class="btn btn-outline btn-sm" id="btnNewMore">更多开局 ▾</button>
+          <div class="dropdown-menu hidden" id="newGameMenu">
+            <button type="button" data-ng="sameWordsNewKey">保留 25 词原位 + 换新密钥<span class="dm-sub">经典换密钥玩法，词位置不变</span></button>
+            <button type="button" data-ng="shuffleWordsNewKey">保留 25 词洗牌 + 新密钥<span class="dm-sub">同样这 25 个词，位置与身份重新洗</span></button>
+            <button type="button" data-ng="fresh">全新随机抽词 + 新密钥<span class="dm-sub">按当前词包配比重新抽 25 个词</span></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="toolbar-group">
+        <button type="button" class="btn btn-sm btn-outline" id="btnQuickCapReveal" title="允许队长在自己回合于手机上二次确认翻牌">手机翻牌：关</button>
+        <button type="button" class="btn btn-sm btn-outline" id="btnQuickTags" title="允许队长在手机上给队员打讨论标记">讨论标签：开</button>
+        <button type="button" class="btn btn-sm btn-outline" id="btnQuickCb" title="在牌角显示辅助图形符号">色盲符号：关</button>
+        <button type="button" class="btn btn-sm btn-danger" id="btnQuickDemo" title="演示专用！开启后投影也会显示全部底牌颜色">演示亮底牌：关</button>
+      </div>
+    </div>
+
+    <div class="console-main">
+      <!-- 左侧牌桌 -->
+      <section class="console-board-col">
+        <div class="console-clue-strip" id="hostClueStrip">
+          <div class="grow" id="hostClueInfo" style="min-width:240px"></div>
+          <form id="hostClueForm" class="row wrap" style="gap:6px" autocomplete="off">
+            <select class="select" id="hostClueTeam" style="width:auto;padding:6px 8px;font-size:12px" title="代发队伍">
+              <option value="">当前回合</option>
+              <option value="red">红队</option>
+              <option value="blue">蓝队</option>
+            </select>
+            <input type="text" class="input" id="hostClueWord" placeholder="口头线索代录…" style="width:156px;padding:6px 9px;font-size:13px" maxlength="20">
+            <input type="number" class="input mono" id="hostClueNum" value="2" min="0" max="20" style="width:58px;padding:6px 6px;font-size:13px;text-align:center">
+            <label class="row tiny muted" style="gap:3px;cursor:pointer"><input type="checkbox" id="hostClueInf">∞</label>
+            <label class="row tiny muted" style="gap:3px;cursor:pointer" title="忽略线索合法性检查强制发布"><input type="checkbox" id="hostClueForce">强制</label>
+            <button type="submit" class="btn btn-sm btn-blue" id="btnHostClueSubmit">代发到投影</button>
+          </form>
+        </div>
+
+        <div class="console-board-head">
+          <div class="row wrap">
+            <span class="small bold muted">牌面操作</span>
+            <div class="seg" id="boardModeSeg">
+              <button type="button" class="seg-btn active" data-bmode="reveal">正常翻牌</button>
+              <button type="button" class="seg-btn" data-bmode="tag">打标签</button>
+              <button type="button" class="seg-btn" data-bmode="editRole">改底牌(调试)</button>
+              <button type="button" class="seg-btn" data-bmode="unreveal">盖回牌(调试)</button>
+            </div>
+            <div class="seg" id="tagTeamSeg" style="display:none">
+              <button type="button" class="seg-btn seg-red active" data-tt="red">红队标签</button>
+              <button type="button" class="seg-btn" data-tt="blue">蓝队标签</button>
+            </div>
+          </div>
+          <div class="row">
+            <span class="tiny muted" id="boardModeHint">单击未翻卡直接翻开；误翻点左上角「撤销」</span>
+            <button type="button" class="btn btn-xs btn-outline" id="btnClearTags">清标签</button>
+          </div>
+        </div>
+
+        <div class="console-board-area">
+          <div class="cn-grid host-board" id="hostBoard"></div>
+        </div>
+
+        <div class="console-feed">
+          <div class="feed-head">
+            <span>本局公开动态（队员在投影也能看到的部分）</span>
+            <span class="tiny muted" id="undoPreviewText"></span>
+          </div>
+          <div class="feed-list" id="feedList"></div>
+        </div>
+      </section>
+
+      <!-- 右侧后台面板 -->
+      <aside class="sidebar">
+        <div class="sidebar-tabs">
+          <button type="button" class="stab active" data-tab="packs"><span style="font-size:17px">📚</span>词包开局</button>
+          <button type="button" class="stab" data-tab="rules"><span style="font-size:17px">⚙️</span>规则显示</button>
+          <button type="button" class="stab" data-tab="links"><span style="font-size:17px">🔑</span>密码联机</button>
+          <button type="button" class="stab" data-tab="debug"><span style="font-size:17px">🛠️</span>调试日志</button>
+        </div>
+        <div class="sidebar-body">
+
+          <!-- Tab 1 词包 -->
+          <div data-pane="packs" class="col">
+            <div class="panel">
+              <div class="panel-title">一键词包方案 <span class="tiny muted" style="font-weight:400">下一局生效</span></div>
+              <div class="form-grid-2" id="presetButtons">
+                <button type="button" class="btn btn-sm btn-blue" data-preset="official">官方纯享（400词）</button>
+                <button type="button" class="btn btn-sm btn-primary" data-preset="mix">全年龄大混搭</button>
+                <button type="button" class="btn btn-sm btn-outline" data-preset="life">中华美食与生活</button>
+                <button type="button" class="btn btn-sm btn-outline" data-preset="culture">国风历史与地理</button>
+                <button type="button" class="btn btn-sm btn-outline" data-preset="pop">影视游戏二次元</button>
+                <button type="button" class="btn btn-sm btn-danger" data-preset="adult">18+ 微醺深水局</button>
+              </div>
+              <div id="poolPreviewBox" class="notice-box notice-ok mt12"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">词包配比（混入比例） <button type="button" class="btn btn-xs btn-outline" id="btnReloadPacks">重载词包目录</button></div>
+              <div id="packList"></div>
+              <div id="packErrorsBox" class="mt8"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">禁用词（下一局抽词避开）</div>
+              <textarea class="textarea" id="bannedWordsInput" placeholder="每行一个词，或用逗号分隔&#10;例如：&#10;刺客&#10;老板" style="min-height:70px"></textarea>
+              <div class="row mt8 between">
+                <span class="tiny muted">对所有已开启的词包生效</span>
+                <button type="button" class="btn btn-sm btn-primary" id="btnSaveBanned">保存禁用词</button>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">自定义词包（朋友梗 / 公司黑话）</div>
+              <textarea class="textarea" id="customWordsInput" placeholder="每行一个词，或用逗号、空格分隔。保存后存入 data/words/custom.json，重启不丢失。" style="min-height:120px"></textarea>
+              <label class="switch-row"><input type="checkbox" id="customEnableAfterSave" checked><span class="switch-track"></span><span class="switch-text">保存后立即开启自定义词包混入</span></label>
+              <div class="row wrap">
+                <button type="button" class="btn btn-sm btn-primary grow" id="btnSaveCustom">保存自定义词包</button>
+                <button type="button" class="btn btn-sm btn-outline" id="btnClearCustom">清空</button>
+              </div>
+              <details class="tiny muted mt8">
+                <summary style="cursor:pointer">如何手动添加更多词包文件？</summary>
+                <div class="mt4" style="line-height:1.6">
+                  在项目的 <code>data/words/</code> 文件夹新建 <code>我的词包.json</code>，内容如：<br>
+                  <code>{"name":"我的词包","words":["词1","词2",...]}</code><br>
+                  或直接写数组 <code>["词1","词2"]</code>。保存后点上方「重载词包目录」，不用重启服务器。<br>
+                  注意：词包里至少要有足够的不重复词才能抽出 25 词。
+                </div>
+              </details>
+            </div>
+          </div>
+
+          <!-- Tab 2 规则显示 -->
+          <div data-pane="rules" class="col hidden">
+            <div class="panel">
+              <div class="panel-title">线索与队长权限</div>
+              <div id="ruleSwitchList"></div>
+              <div class="hr"></div>
+              <label class="field">
+                <span class="field-label">线索严格程度</span>
+                <select class="select" data-setting="strictClue" id="setStrictClue">
+                  <option value="loose">宽松：只要求非空（适合熟人自由局）</option>
+                  <option value="standard">标准：不能与未翻词相同，字面重合给提醒（默认）</option>
+                  <option value="strict">严格：禁止与未翻词相同或互相包含</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">计时器规则</div>
+              <label class="field mb8">
+                <span class="field-label">默认倒计时时长（秒，5～3600）</span>
+                <input type="number" class="input" id="setTimerSeconds" data-setting="timerSeconds" min="5" max="3600">
+              </label>
+              <div id="timerSwitchList"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">投影仪大屏显示（立即生效）</div>
+              <div class="field mb8">
+                <span class="field-label">大屏背景主题</span>
+                <div class="seg" id="themeSeg">
+                  <button type="button" class="seg-btn" data-theme="dark">深色高对比（推荐投影）</button>
+                  <button type="button" class="seg-btn" data-theme="light">浅色暖白</button>
+                </div>
+              </div>
+              <div class="field mb8">
+                <span class="field-label">大屏字号缩放</span>
+                <div class="seg" id="fontSeg">
+                  <button type="button" class="seg-btn" data-fs="1">标准</button>
+                  <button type="button" class="seg-btn" data-fs="1.15">大字</button>
+                  <button type="button" class="seg-btn" data-fs="1.3">特大</button>
+                </div>
+              </div>
+              <div id="displaySwitchList"></div>
+              <div class="hr"></div>
+              <div class="row wrap">
+                <button type="button" class="btn btn-sm btn-gold grow" id="btnOpenScreen2">打开投影窗口</button>
+                <button type="button" class="btn btn-sm btn-outline" id="btnTestSoundOnConsole">本机试音效</button>
+              </div>
+              <div class="notice-box notice-info tiny mt8">
+                投影摆放：浏览器打开投影大屏后，拖到投影仪扩展屏（可按 <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>→</kbd> 直接跨屏移动），按 <kbd>F11</kbd> 全屏。首次播放声音前在投影页面点一下鼠标。
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">端口映射 / 内网穿透外部地址</div>
+              <input type="text" class="input mono" id="setPublicUrl" placeholder="留空=自动用电脑局域网IP，如 http://nas.home:8080">
+              <div class="row between mt8">
+                <span class="tiny muted">外部端口与内部不同必填此项，二维码才会生成正确端口</span>
+                <button type="button" class="btn btn-sm btn-primary" id="btnSavePublicUrl">保存并刷新二维码</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 3 密码与联机 -->
+          <div data-pane="links" class="col hidden">
+            <div class="panel">
+              <div class="panel-title">两队队长密码（仅本机控制台可见）</div>
+              <div class="col" style="gap:12px">
+                <div style="background:rgba(248,84,58,.07);border:1px solid rgba(248,84,58,.25);border-radius:10px;padding:10px">
+                  <div class="row between mb4"><span class="bold text-red">🚩 红队队长密码</span><button type="button" class="btn btn-xs btn-outline" id="btnEyeRed">显示/隐藏</button></div>
+                  <div class="pw-big" id="pwTextRed">••••</div>
+                  <div class="row mt8">
+                    <button type="button" class="btn btn-sm btn-outline grow" id="btnCopyPwRed">复制密码</button>
+                  </div>
+                  <div class="row mt8">
+                    <input type="text" class="input" id="newPwRed" placeholder="新密码(4-32位，不含空格)" style="padding:6px 9px;font-size:12px">
+                    <button type="button" class="btn btn-sm btn-red" id="btnChangePwRed">修改</button>
+                  </div>
+                </div>
+
+                <div style="background:rgba(0,163,216,.07);border:1px solid rgba(0,163,216,.25);border-radius:10px;padding:10px">
+                  <div class="row between mb4"><span class="bold text-blue">🚩 蓝队队长密码</span><button type="button" class="btn btn-xs btn-outline" id="btnEyeBlue">显示/隐藏</button></div>
+                  <div class="pw-big" id="pwTextBlue">••••</div>
+                  <div class="row mt8">
+                    <button type="button" class="btn btn-sm btn-outline grow" id="btnCopyPwBlue">复制密码</button>
+                  </div>
+                  <div class="row mt8">
+                    <input type="text" class="input" id="newPwBlue" placeholder="新密码(4-32位，不含空格)" style="padding:6px 9px;font-size:12px">
+                    <button type="button" class="btn btn-sm btn-blue" id="btnChangePwBlue">修改</button>
+                  </div>
+                </div>
+
+                <label class="switch-row" style="padding:0">
+                  <input type="checkbox" id="pwRevokeChk" checked>
+                  <span class="switch-track"></span>
+                  <span class="switch-text">修改密码后让该队已登录手机立即下线<span class="switch-sub">防止密码外泄后被旧设备继续偷看底牌</span></span>
+                </label>
+                <button type="button" class="btn btn-sm btn-danger btn-block" id="btnKickAllCaps">强制所有队长手机下线</button>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">队长扫码入口（不含密码，可给队长看）</div>
+              <div class="form-grid-2">
+                <div class="center">
+                  <div class="qr-box" id="qrRedBox"></div>
+                  <div class="bold text-red small mt4">红队扫码</div>
+                </div>
+                <div class="center">
+                  <div class="qr-box" id="qrBlueBox"></div>
+                  <div class="bold text-blue small mt4">蓝队扫码</div>
+                </div>
+              </div>
+              <div class="tiny mono muted mt8" id="qrCommonUrl" style="word-break:break-all"></div>
+              <div class="row mt8">
+                <button type="button" class="btn btn-sm btn-outline grow" id="btnCopyCapUrl">复制通用入口链接</button>
+                <button type="button" class="btn btn-sm btn-outline" id="btnRefreshQr">刷新二维码</button>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">队长手机在线状态诊断</div>
+              <div class="col" style="gap:8px" id="presenceBoxes"></div>
+              <div id="networkDiagBox" class="mt8"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">本机所有局域网地址</div>
+              <div id="lanListBox" class="col" style="gap:5px"></div>
+              <div class="notice-box notice-warn tiny mt8">
+                如果列表有多组 IP（例如装有 VMware / VirtualBox 虚拟机），手机只能连与电脑<strong>同一个 Wi-Fi 网段</strong>的 IP。手机连不上时，先让手机访问 <code>/api/health</code> 测试通不通。
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 4 调试日志 -->
+          <div data-pane="debug" class="col hidden">
+            <div class="panel">
+              <div class="panel-title">回合与胜负强制控制</div>
+              <div class="row wrap mb8">
+                <button type="button" class="btn btn-sm btn-red grow" data-fturn="red">直接轮到红队</button>
+                <button type="button" class="btn btn-sm btn-blue grow" data-fturn="blue">直接轮到蓝队</button>
+              </div>
+              <div class="row wrap">
+                <button type="button" class="btn btn-sm btn-outline grow" id="btnForceRedWin">判红队胜</button>
+                <button type="button" class="btn btn-sm btn-outline grow" id="btnForceBlueWin">判蓝队胜</button>
+                <button type="button" class="btn btn-sm btn-outline" id="btnCancelOutcome" title="游戏结束后想继续打">继续本局</button>
+              </div>
+              <div class="tiny muted mt8">修改结果前会自动记录撤销快照，判错可点「撤销」恢复。</div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">单卡调试模式（切换左侧牌面点击行为）</div>
+              <div class="row wrap mb8">
+                <button type="button" class="btn btn-sm btn-outline grow" data-set-bmode="editRole">✎ 改底牌模式（每张卡底部有 4 色按钮）</button>
+                <button type="button" class="btn btn-sm btn-outline grow" data-set-bmode="unreveal">⤺ 盖回卡牌模式（翻开的牌点一下盖回）</button>
+              </div>
+              <div class="row wrap">
+                <button type="button" class="btn btn-sm btn-outline" id="btnBackNormalMode">恢复正常翻牌模式</button>
+                <button type="button" class="btn btn-sm btn-outline" id="btnDebugClearTags">清空所有标签</button>
+              </div>
+              <div class="hr"></div>
+              <div class="row wrap">
+                <button type="button" class="btn btn-sm btn-outline" id="btnDebugUndo">撤销上一步</button>
+                <button type="button" class="btn btn-sm btn-outline" id="btnDebugRedo">重做</button>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">比分与计时精确调整</div>
+              <div class="row wrap mb8">
+                <button type="button" class="btn btn-sm btn-red grow" id="btnAddScoreRed">红胜场 +1</button>
+                <button type="button" class="btn btn-sm btn-blue grow" id="btnAddScoreBlue">蓝胜场 +1</button>
+                <button type="button" class="btn btn-sm btn-outline" id="btnResetScore">清零胜场</button>
+              </div>
+              <div class="row">
+                <input type="number" class="input" id="customTimerSec" value="60" min="1" max="3600" placeholder="秒">
+                <button type="button" class="btn btn-sm btn-primary" id="btnCustomTimerStart">按此秒数开始</button>
+                <button type="button" class="btn btn-sm btn-outline" id="btnTimerSub30">-30s</button>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">牌局诊断与种子复现</div>
+              <div id="diagBox" class="small" style="line-height:1.7"></div>
+              <div class="hr"></div>
+              <div class="row">
+                <input type="text" class="input mono" id="customSeedInput" placeholder="输入随机种子 Seed" style="font-size:12px;padding:7px 9px">
+                <button type="button" class="btn btn-sm btn-outline" id="btnSeedNewGame">按种子重开</button>
+              </div>
+              <div class="tiny muted mt4">同一批词包 + 同一种子会抽出完全相同的 25 个词与密钥，方便复盘和测试。</div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">投影公告与音效调试</div>
+              <div class="row">
+                <input type="text" class="input" id="noticeInput" placeholder="输入投影顶部公告，如：休息5分钟 / 请蓝队队长重连WiFi" maxlength="100">
+                <button type="button" class="btn btn-sm btn-gold" id="btnSendNotice">发公告</button>
+              </div>
+              <div class="row mt8 between">
+                <button type="button" class="btn btn-xs btn-outline" id="btnClearNotice">清除公告</button>
+                <div class="row" style="gap:4px;flex-wrap:wrap">
+                  <button type="button" class="btn btn-xs btn-outline" data-sfx="flip">翻牌</button>
+                  <button type="button" class="btn btn-xs btn-outline" data-sfx="assassin">刺客</button>
+                  <button type="button" class="btn btn-xs btn-outline" data-sfx="win">胜利</button>
+                  <button type="button" class="btn btn-xs btn-outline" data-sfx="timeout">超时</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">对局存档备份 / 恢复（不含密码）</div>
+              <div class="col" style="gap:8px">
+                <a class="btn btn-sm btn-outline btn-block" id="btnDownloadBackup" href="./api/host/backup" download>⬇ 下载当前牌局备份 (.json)</a>
+                <label class="btn btn-sm btn-outline btn-block" style="cursor:pointer;margin:0">
+                  ⬆ 从备份文件恢复对局
+                  <input type="file" id="restoreFileInput" accept=".json,application/json" style="display:none">
+                </label>
+              </div>
+              <div class="tiny muted mt8">服务器每次操作也会自动写入 <code>data/runtime/state.json</code>，重启服务自动恢复牌局和已登录手机。</div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">控制台自身安全</div>
+              <div class="row between small mb4"><span class="muted">控制台密码</span><span class="mono bold" id="pwTextHost">••••••</span></div>
+              <div class="row mb8">
+                <input type="password" class="input" id="newPwHost" placeholder="新控制台密码(4-32位)" style="padding:6px 9px;font-size:12px">
+                <button type="button" class="btn btn-sm btn-outline" id="btnChangePwHost">修改</button>
+              </div>
+              <div class="row mb8">
+                <input type="text" class="input mono tiny" id="consoleKeyUrlInput" readonly style="font-size:11px;padding:6px 8px">
+                <button type="button" class="btn btn-sm btn-outline" id="btnCopyKeyUrl">复制</button>
+              </div>
+              <button type="button" class="btn btn-xs btn-danger" id="btnRegenKey">重新生成免密链接密钥（旧链接失效）</button>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">审计与调试日志（仅控制台可见）</div>
+              <div class="row mb8">
+                <input type="text" class="input" id="auditFilter" placeholder="筛选：密码 / 登录 / 调试 / 呼叫 / IP" style="padding:6px 9px;font-size:12px">
+                <button type="button" class="btn btn-xs btn-outline" id="btnExportLogs">导出</button>
+              </div>
+              <div id="auditList" style="max-height:320px;overflow-y:auto"></div>
+            </div>
+          </div>
+
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <script src="js/common.js"></script>
+  <script src="js/console.js"></script>
+</body>
+</html>

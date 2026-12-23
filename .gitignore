@@ -1,0 +1,28 @@
+# 依赖
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# 本地敏感配置（含红蓝密码与控制台密钥）
+config.json
+.env
+.env.*
+
+# 运行时持久化存档与登录会话
+data/runtime/
+
+# 官方词包数据版权归 CGE，不入开源仓库；本地通过 npm run fetch-official-pack 获取
+data/words/official-zh.json
+
+# 系统与编辑器临时文件
+.DS_Store
+Thumbs.db
+*.tmp
+*.log
+.vscode/
+.idea/
+
+# 测试/调试输出（非仓库内容）
+coverage/
+tmp/

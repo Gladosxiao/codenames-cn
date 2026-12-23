@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>行动代号 · 现场大屏</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23172234'/%3E%3Cpath d='M32 8a24 24 0 010 48z' fill='%23f8543a'/%3E%3Cpath d='M32 8a24 24 0 000 48z' fill='%2300a3d8'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body class="screen-page" id="screenBody" data-theme="dark">
+  <div class="screen-conn" id="connBadge">连接中…</div>
+
+  <header class="screen-top">
+    <section class="team-board tb-red" id="redBoard">
+      <div class="tb-info">
+        <div class="tb-team-name" id="redTitle">红队</div>
+        <div class="tb-meta" id="redMeta"></div>
+        <div class="tb-score" id="redScore">胜场 0</div>
+      </div>
+      <div class="tb-right">
+        <div class="tb-count" id="redCount">9</div>
+        <div class="tb-count-label">剩余特工词</div>
+      </div>
+    </section>
+
+    <div class="center-hub">
+      <div class="hub-title"><span style="color:#ff6b52">行动</span><span style="color:#e2e8f0">代号</span></div>
+      <div class="hub-timer" id="timerBox">
+        <span style="opacity:0.8;display:inline-flex" id="timerIcon"></span>
+        <span class="timer-digits" id="timerText">01:30</span>
+      </div>
+      <div class="timer-bar"><i id="timerBarFill"></i></div>
+    </div>
+
+    <section class="team-board tb-blue" id="blueBoard">
+      <div class="tb-info">
+        <div class="tb-team-name" id="blueTitle">蓝队</div>
+        <div class="tb-meta" id="blueMeta"></div>
+        <div class="tb-score" id="blueScore">胜场 0</div>
+      </div>
+      <div class="tb-right">
+        <div class="tb-count" id="blueCount">8</div>
+        <div class="tb-count-label">剩余特工词</div>
+      </div>
+    </section>
+  </header>
+
+  <div class="key-demo-alert hidden" id="keyDemoAlert">演示模式：底牌颜色公开中（正式游戏请让主持人在控制台关闭）</div>
+  <div class="screen-notice hidden" id="noticeBar"></div>
+  <div class="clue-banner cb-red" id="clueBanner">
+    <div class="cb-main" id="clueMain"></div>
+    <div class="cb-side" id="clueSide"></div>
+  </div>
+
+  <main class="screen-board-wrap">
+    <div class="cn-grid screen-board" id="board"></div>
+  </main>
+
+  <footer class="screen-foot">
+    <div class="legend">
+      <span class="legend-item"><i class="legend-swatch" style="background:#f8543a"></i>红队</span>
+      <span class="legend-item"><i class="legend-swatch" style="background:#00a3d8"></i>蓝队</span>
+      <span class="legend-item"><i class="legend-swatch" style="background:#ffd6b0"></i>平民</span>
+      <span class="legend-item"><i class="legend-swatch" style="background:#1f2937;border:1px solid #64748b"></i>刺客</span>
+      <span id="cbLegend" class="hidden">符号：●红 ▲蓝 ■平民 ✕刺客</span>
+      <button type="button" class="sound-pill hidden" id="soundPill">🔊 点击开启音效</button>
+    </div>
+    <div class="recent-ticker" id="recentTicker">实时同步中 · 队员讨论请举手势让队长标记</div>
+    <div class="nowrap" id="roundInfo">第 1 局</div>
+  </footer>
+
+  <script src="js/common.js"></script>
+  <script src="js/screen.js"></script>
+</body>
+</html>

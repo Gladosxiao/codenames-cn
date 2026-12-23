@@ -1,0 +1,33 @@
+{
+  "name": "codenames-cn-lan",
+  "version": "1.0.0",
+  "description": "行动代号 Codenames 中文局域网版：电脑控制台 + 投影仪大屏 + 手机队长密码解锁",
+  "private": true,
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js",
+    "test": "node tools/run-tests.js",
+    "test:e2e": "node tools/e2e-browser.js",
+    "fetch-official-pack": "node tools/fetch-official-pack.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "qrcode-generator": "2.0.4"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.54.2"
+  },
+  "license": "MIT",
+  "author": "Gladosxiao",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Gladosxiao/codenames-cn.git"
+  },
+  "homepage": "https://github.com/Gladosxiao/codenames-cn",
+  "bugs": {
+    "url": "https://github.com/Gladosxiao/codenames-cn/issues"
+  }
+}

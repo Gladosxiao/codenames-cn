@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0e1520">
+  <title>队长入口 · 行动代号</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23172234'/%3E%3Cpath d='M32 8a24 24 0 010 48z' fill='%23f8543a'/%3E%3Cpath d='M32 8a24 24 0 000 48z' fill='%2300a3d8'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body class="captain-page" id="capBody">
+
+  <!-- 未登录：选队 + 密码解锁 -->
+  <div id="loginView" class="login-shell">
+    <div class="login-card" id="loginCard">
+      <div class="center mb4" style="font-size:13px;color:#94a3b8;letter-spacing:3px;">CODENAMES · 局域网</div>
+      <div class="login-logo mb8"><span class="text-blue">行动</span><span class="text-red">代号</span></div>
+      <div class="center muted small mb16">队长权限解锁 · 队员请直接看投影仪大屏</div>
+
+      <div class="field mb12">
+        <span class="field-label">1. 选择你带领的队伍</span>
+        <div class="team-pick">
+          <button type="button" class="team-pick-btn tp-red" id="pickRed">
+            <span style="font-size:22px">🚩</span>
+            <span class="tp-name text-red">红队队长</span>
+            <span class="tp-sub">Spymaster Red</span>
+          </button>
+          <button type="button" class="team-pick-btn tp-blue" id="pickBlue">
+            <span style="font-size:22px">🚩</span>
+            <span class="tp-name text-blue">蓝队队长</span>
+            <span class="tp-sub">Spymaster Blue</span>
+          </button>
+        </div>
+      </div>
+
+      <form id="loginForm" class="field" autocomplete="off">
+        <label class="field-label" for="capPassword">2. 输入队长密码</label>
+        <div class="pw-wrap">
+          <input type="password" id="capPassword" class="input" placeholder="请输入队长密码" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" maxlength="32">
+          <button type="button" class="pw-eye" id="pwEye" title="显示/隐藏密码">👁</button>
+        </div>
+        <div id="loginError" class="notice-box notice-danger hidden mt4"></div>
+        <button type="submit" class="btn btn-primary btn-lg btn-block mt8" id="btnLogin">解锁队长权限</button>
+      </form>
+
+      <div class="mt16 center small muted">
+        <div class="row center" style="justify-content:center;gap:6px;"><span class="dot dot-green" id="loginConnDot"></span><span id="loginConnText">正在连接本地服务器…</span></div>
+        <div class="mt8">密码请查看电脑控制台「密码与联机」或电脑启动黑窗口</div>
+      </div>
+    </div>
+    <div class="center mt16 small muted">提示：手机可点卡牌给本队打「讨论标记」，队员在投影上能看到，不会误翻牌。</div>
+  </div>
+
+  <!-- 已登录：队长主界面 -->
+  <div id="mainView" class="hidden">
+    <header class="cap-header">
+      <div class="cap-header-inner">
+        <div class="cap-h-row">
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <span class="cap-team-pill ctp-red" id="capTeamPill">红队队长</span>
+            <span class="turn-chip" id="turnChip">我方回合</span>
+          </div>
+          <div class="row" style="gap:5px">
+            <button type="button" class="icon-btn" id="btnRefresh" title="重新同步">↻</button>
+            <button type="button" class="icon-btn" id="btnCapFull" title="全屏">⛶</button>
+            <button type="button" class="icon-btn" id="btnLogout" title="退出/切换队伍">⏻</button>
+          </div>
+        </div>
+        <div class="cap-h-row small">
+          <div class="row" style="gap:6px">
+            <span class="cap-score-pill"><span class="text-red">红 <b id="capRedLeft">9</b></span> : <span class="text-blue"><b id="capBlueLeft">8</b> 蓝</span></span>
+            <span class="muted tiny" id="capScoreWins">胜场 0:0</span>
+          </div>
+          <div class="row" style="gap:6px">
+            <span class="badge badge-dark mono" id="capTimer" style="font-size:13px">01:30</span>
+            <span class="row" style="gap:4px"><span class="dot dot-green" id="capConnDot"></span><span class="tiny muted" id="capConnText">已连接</span></span>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div id="reconnBanner" class="reconn-banner hidden">连接中断，正在自动重连…（显示的是最近一次同步画面）</div>
+
+    <div class="cap-wrap">
+      <div class="cap-clue-card" id="clueCard">
+        <!-- 游戏结束 -->
+        <div id="ccOver" class="hidden center col" style="gap:8px">
+          <div style="font-size:34px;color:#fbbf24" id="capOverIcon"></div>
+          <div style="font-size:24px;font-weight:900" id="capOverTitle"></div>
+          <div class="muted small" id="capOverReason"></div>
+          <div class="notice-box notice-info">底牌已在投影仪全部亮出，可带领队员复盘。下一局由裁判在电脑控制台开启。</div>
+        </div>
+
+        <!-- 暂停 -->
+        <div id="ccPaused" class="hidden center col" style="gap:6px">
+          <div style="font-size:22px;font-weight:800;color:#fbbf24">⏸ 游戏暂停中</div>
+          <div class="muted small">主持人正在控制台操作（调整词包/处理调试），倒计时已冻结，请稍候。</div>
+        </div>
+
+        <!-- 我方发线索 -->
+        <form id="ccForm" class="col hidden" style="gap:10px" autocomplete="off">
+          <div class="row between">
+            <div>
+              <div style="font-size:17px;font-weight:900" class="text-ok">🎯 轮到你发线索</div>
+              <div class="tiny muted">一个词 + 一个数字，帮队员找出己方词，避开刺客与对方词</div>
+            </div>
+            <span class="badge badge-green" id="formTeamBadge">本队回合</span>
+          </div>
+          <div class="clue-input-row">
+            <input type="text" id="clueWordInput" class="input cap-word-input" placeholder="输入线索词" maxlength="20" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
+            <input type="number" id="clueNumInput" class="input mono" style="font-size:18px!important;font-weight:800;text-align:center;padding:10px 4px!important" min="0" max="20" value="2" title="关联词数量">
+          </div>
+          <div>
+            <div class="tiny muted mb4">点选数字（∞ 为不限数量）：</div>
+            <div class="num-chips" id="numChips"></div>
+          </div>
+          <label class="switch-row" style="padding:0">
+            <input type="checkbox" id="clueUnlimitedChk">
+            <span class="switch-track"></span>
+            <span class="switch-text small">∞ 无限数量（本回合不限制可猜次数，慎用）</span>
+          </label>
+          <div id="clueCheckBox" class="hidden"></div>
+          <button type="submit" class="btn btn-primary btn-lg btn-block" id="btnSubmitClue">发布线索到投影仪</button>
+        </form>
+
+        <!-- 队员猜测中 -->
+        <div id="ccGuess" class="hidden col" style="gap:8px">
+          <div class="row between">
+            <span class="badge badge-green" id="guessTurnBadge">我方猜测中</span>
+            <span class="tiny muted">线索已同步到投影</span>
+          </div>
+          <div class="row" style="gap:12px;flex-wrap:wrap;align-items:baseline">
+            <span style="font-size:30px;font-weight:900" id="guessWordText">—</span>
+            <span class="badge badge-gold" id="guessNumText" style="font-size:24px;padding:4px 14px">2</span>
+          </div>
+          <div style="font-size:14px" id="guessProgressText"></div>
+          <div class="notice-box notice-info tiny" id="guessModeHint"></div>
+        </div>
+
+        <!-- 对方想线索 -->
+        <div id="ccWaiting" class="hidden center col" style="gap:6px">
+          <div style="font-size:18px;font-weight:800" id="waitingTitle">等待对方队长发线索…</div>
+          <div class="muted small">你可以看下方密钥卡，预判对方线索会指向哪些词（小心别被带偏）。</div>
+        </div>
+      </div>
+
+      <div class="row between small mb4">
+        <div class="row" style="gap:6px">
+          <span class="bold">密钥卡</span>
+          <span class="muted tiny" id="keyModeLabel">（完整底牌）</span>
+        </div>
+        <div class="tiny muted">我方白框高亮 · 灰淡为已翻</div>
+      </div>
+      <div class="cn-grid key-grid-cap" id="capBoard"></div>
+
+      <div class="mt12 small muted center" id="tagHintText"></div>
+    </div>
+  </div>
+
+  <!-- 底部操作栏 -->
+  <div class="cap-bottom-bar hidden" id="capBottomBar">
+    <div class="cap-bottom-inner">
+      <button type="button" class="btn btn-outline" id="btnHistory">战况</button>
+      <button type="button" class="btn btn-outline" id="btnHelpHost">找裁判</button>
+      <button type="button" class="btn btn-primary" id="btnEndTurn">结束回合</button>
+    </div>
+  </div>
+
+  <!-- 手机翻牌二次确认条 -->
+  <div class="confirm-bar hidden" id="confirmBar">
+    <div class="confirm-bar-inner">
+      <div class="row between">
+        <div>
+          <div class="tiny muted">确认要翻开这张牌吗？（只有你可以看到这行身份）</div>
+          <div style="font-size:18px;font-weight:900"><span id="cfWord">—</span> <span class="badge badge-gold" id="cfRole">—</span></div>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnCancelReveal">取消</button>
+      </div>
+      <div class="row">
+        <button type="button" class="btn btn-outline grow" id="btnRevealTagInstead">只打标记</button>
+        <button type="button" class="btn btn-red grow" id="btnConfirmReveal" style="flex:2">确认翻开</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/common.js"></script>
+  <script src="js/captain.js"></script>
+</body>
+</html>
