@@ -161,6 +161,7 @@ function getLanIPv4Addresses() {
 function teamLabel(team) {
   if (team === 'red') return '红队';
   if (team === 'blue') return '蓝队';
+  if (team === 'green') return '绿队';
   if (team === 'neutral') return '平民';
   if (team === 'assassin') return '刺客';
   return String(team);

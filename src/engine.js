@@ -2,7 +2,9 @@
 
 const { GameError, createRng, clone, cleanDisplayText, normalizeWord, teamLabel, randomHex } = require('./util');
 
-const ROLES = ['red', 'blue', 'neutral', 'assassin'];
+const ROLES = ['red', 'blue', 'green', 'neutral', 'assassin'];
+const CLASSIC_TEAMS = ['red', 'blue'];
+const TRIAD_TEAMS = ['red', 'blue', 'green'];
 
 const DEFAULT_SETTINGS = Object.freeze({
   allowExtraGuess: true,
@@ -10,7 +12,9 @@ const DEFAULT_SETTINGS = Object.freeze({
   strictClue: 'standard',
   captainSeesAllKey: true,
   allowCaptainReveal: false,
+  allowOperativeReveal: true,
   allowCaptainTag: true,
+  teamMode: 'classic',
 
   timerSeconds: 90,
   autoStartTimerOnClue: true,
@@ -30,7 +34,7 @@ const DEFAULT_SETTINGS = Object.freeze({
 });
 
 const PUBLIC_SETTING_KEYS = [
-  'colorblind', 'soundEnabled', 'screenTheme', 'fontScale', 'showKeyOnScreen', 'allowCaptainTag'
+  'colorblind', 'soundEnabled', 'screenTheme', 'fontScale', 'showKeyOnScreen', 'allowCaptainTag', 'allowOperativeReveal'
 ];
 
 const CAPTAIN_EXTRA_SETTING_KEYS = ['allowCaptainReveal', 'captainSeesAllKey'];
@@ -39,11 +43,44 @@ const GAMEPLAY_FIELDS = [
   'phase', 'winner', 'winReason', 'turn', 'startingTeam', 'turnStage', 'clue',
   'guessesMade', 'maxGuesses', 'cards', 'score', 'scoreRecorded', 'lastAwardedWinner',
   'timer', 'paused', 'resumeTimerOnUnpause', 'lastRevealedIndex', 'round',
-  'gamesFinished', 'initialCounts', 'packStats', 'keySeed', 'lastStartTeam'
+  'gamesFinished', 'initialCounts', 'packStats', 'keySeed', 'lastStartTeam',
+  'teamMode', 'teams', 'eliminatedTeams', 'elimination'
 ];
 
-function otherTeam(team) {
-  return team === 'red' ? 'blue' : 'red';
+function otherTeam(team, teams = CLASSIC_TEAMS) {
+  const active = Array.isArray(teams) && teams.length ? teams : CLASSIC_TEAMS;
+  const index = active.indexOf(team);
+  return active[(index + 1 + active.length) % active.length];
+}
+
+function activeTeams(game) {
+  const teams = Array.isArray(game.teams) && game.teams.length ? game.teams : CLASSIC_TEAMS;
+  const eliminated = new Set(game.eliminatedTeams || []);
+  return teams.filter(team => !eliminated.has(team));
+}
+
+function normalizeGameTeams(game) {
+  const triad = game.teamMode === 'triad' || (Array.isArray(game.teams) && game.teams.includes('green'));
+  game.teams = triad ? TRIAD_TEAMS.slice() : CLASSIC_TEAMS.slice();
+  game.teamMode = triad ? 'triad' : 'classic';
+  game.eliminatedTeams = Array.isArray(game.eliminatedTeams)
+    ? game.eliminatedTeams.filter(team => game.teams.includes(team))
+    : [];
+  game.elimination = game.elimination && game.teams.includes(game.elimination.team) ? game.elimination : null;
+  game.score = game.score && typeof game.score === 'object' ? game.score : {};
+  for (const team of game.teams) game.score[team] = Number(game.score[team]) || 0;
+  return game;
+}
+
+function nextActiveTeam(game, from = game.turn) {
+  const teams = Array.isArray(game.teams) && game.teams.length ? game.teams : CLASSIC_TEAMS;
+  const active = activeTeams(game);
+  if (!active.length) return from;
+  for (let offset = 1; offset <= teams.length; offset += 1) {
+    const candidate = teams[(teams.indexOf(from) + offset + teams.length) % teams.length];
+    if (active.includes(candidate)) return candidate;
+  }
+  return active[0];
 }
 
 function clampNumber(v, min, max, fallback) {
@@ -56,7 +93,7 @@ function sanitizeSettingsPatch(current, patch) {
   if (!patch || typeof patch !== 'object') return { ...current };
   const next = { ...current };
   const boolKeys = [
-    'allowExtraGuess', 'allowZeroClue', 'captainSeesAllKey', 'allowCaptainReveal', 'allowCaptainTag',
+    'allowExtraGuess', 'allowZeroClue', 'captainSeesAllKey', 'allowCaptainReveal', 'allowOperativeReveal', 'allowCaptainTag',
     'autoStartTimerOnClue', 'autoStartTimerOnTurn', 'timerAutoEndTurn', 'colorblind', 'soundEnabled',
     'showKeyOnScreen', 'quickRevealHost', 'autoAwardScore'
   ];
@@ -79,9 +116,13 @@ function sanitizeSettingsPatch(current, patch) {
   if ('timerSeconds' in patch) {
     next.timerSeconds = Math.round(clampNumber(patch.timerSeconds, 5, 3600, 90));
   }
+  if ('teamMode' in patch) {
+    if (!['classic', 'triad'].includes(patch.teamMode)) throw new GameError('teamMode 必须是 classic / triad');
+    next.teamMode = patch.teamMode;
+  }
   if ('startTeamMode' in patch) {
-    if (!['random', 'red', 'blue', 'alternate'].includes(patch.startTeamMode)) {
-      throw new GameError('startTeamMode 必须是 random / red / blue / alternate');
+    if (!['random', 'red', 'blue', 'green', 'alternate'].includes(patch.startTeamMode)) {
+      throw new GameError('startTeamMode 必须是 random / red / blue / green / alternate');
     }
     next.startTeamMode = patch.startTeamMode;
   }
@@ -123,6 +164,7 @@ function pushHistory(game, type, text, actor = 'system', extra = {}) {
     type,
     text: String(text),
     actor,
+    round: game.round,
     ...extra
   });
   if (game.history.length > 120) game.history = game.history.slice(-120);
@@ -138,22 +180,32 @@ function emitSignal(game, kind, data = {}) {
   game.lastSignal = { seq: nextSeq(game), kind, ts: Date.now(), ...data };
 }
 
-function generateRoles(startingTeam, rng) {
-  const roles = [
-    ...Array(startingTeam === 'red' ? 9 : 8).fill('red'),
-    ...Array(startingTeam === 'blue' ? 9 : 8).fill('blue'),
-    ...Array(7).fill('neutral'),
-    'assassin'
-  ];
+function generateRoles(startingTeam, rng, teams = CLASSIC_TEAMS) {
+  let roles;
+  if (teams.length === 3) {
+    roles = teams.flatMap(team => Array(team === startingTeam ? 8 : 7).fill(team));
+    roles.push(...Array(2).fill('neutral'), 'assassin');
+  } else {
+    roles = [
+      ...Array(startingTeam === 'red' ? 9 : 8).fill('red'),
+      ...Array(startingTeam === 'blue' ? 9 : 8).fill('blue'),
+      ...Array(7).fill('neutral'),
+      'assassin'
+    ];
+  }
   return rng.shuffle(roles);
 }
 
-function resolveStartingTeam(settings, prevStartingTeam, rng, explicitStartTeam) {
-  if (explicitStartTeam === 'red' || explicitStartTeam === 'blue') return explicitStartTeam;
+function resolveStartingTeam(settings, prevStartingTeam, rng, explicitStartTeam, teams = CLASSIC_TEAMS) {
+  if (teams.includes(explicitStartTeam)) return explicitStartTeam;
   const mode = settings.startTeamMode || 'random';
-  if (mode === 'red' || mode === 'blue') return mode;
-  if (mode === 'alternate') return prevStartingTeam ? otherTeam(prevStartingTeam) : (rng.next() < 0.5 ? 'red' : 'blue');
-  return rng.next() < 0.5 ? 'red' : 'blue';
+  if (teams.includes(mode)) return mode;
+  if (mode === 'alternate') {
+    return prevStartingTeam && teams.includes(prevStartingTeam)
+      ? otherTeam(prevStartingTeam, teams)
+      : teams[Math.floor(rng.next() * teams.length)];
+  }
+  return teams[Math.floor(rng.next() * teams.length)];
 }
 
 function buildCardsFromWords(words, roles) {
@@ -186,23 +238,22 @@ function createGame(options) {
     throw new GameError('开局必须提供 25 个词', 500, 'BAD_WORD_COUNT');
   }
   const settings = sanitizeSettingsPatch({ ...DEFAULT_SETTINGS }, rawSettings || {});
+  const teams = settings.teamMode === 'triad' ? TRIAD_TEAMS.slice() : CLASSIC_TEAMS.slice();
   const rng = createRng(seed || randomHex(8));
 
   const startingTeam = resolveStartingTeam(
     settings,
     prev ? prev.startingTeam : null,
     rng,
-    explicitStartTeam
+    explicitStartTeam,
+    teams
   );
   // fresh / sameWordsNewKey / shuffleWordsNewKey 均使用相同次数的 PRNG 分配新密钥，保证同种子结果稳定
-  const roles = generateRoles(startingTeam, rng);
+  const roles = generateRoles(startingTeam, rng, teams);
   const finalWords = mode === 'shuffleWordsNewKey' && prev ? rng.shuffle(words.map(String)) : words.map(String);
 
   const cards = buildCardsFromWords(finalWords, roles);
-  const initialCounts = {
-    red: cards.filter(c => c.role === 'red').length,
-    blue: cards.filter(c => c.role === 'blue').length
-  };
+  const initialCounts = Object.fromEntries(teams.map(team => [team, cards.filter(c => c.role === team).length]));
 
   const timerSec = settings.timerSeconds;
   const timer = {
@@ -220,6 +271,10 @@ function createGame(options) {
     createdAt: prev ? prev.createdAt : now,
     updatedAt: now,
     phase: 'playing',
+    teamMode: teams.length === 3 ? 'triad' : 'classic',
+    teams,
+    eliminatedTeams: [],
+    elimination: null,
     winner: null,
     winReason: null,
     turn: startingTeam,
@@ -231,7 +286,7 @@ function createGame(options) {
     maxGuesses: 0,
     cards,
     initialCounts,
-    score: prev && prev.score ? { red: Number(prev.score.red) || 0, blue: Number(prev.score.blue) || 0 } : { red: 0, blue: 0 },
+    score: Object.fromEntries(teams.map(team => [team, prev && prev.score ? Number(prev.score[team]) || 0 : 0])),
     scoreRecorded: false,
     lastAwardedWinner: null,
     round: prev ? (Number(prev.round) || 1) + 1 : 1,
@@ -251,7 +306,10 @@ function createGame(options) {
     auditLog: prev && Array.isArray(prev.auditLog) ? prev.auditLog.slice(-100) : []
   };
 
-  pushHistory(game, 'game', `第 ${game.round} 局开始：${teamLabel(startingTeam)}先手（${initialCounts.red === 9 ? '红 9 蓝 8' : '红 8 蓝 9'}），刺客已就位`, 'system');
+  const distributionText = teams.length === 3
+    ? teams.map(team => `${teamLabel(team)} ${initialCounts[team]}`).join(' / ')
+    : (initialCounts.red === 9 ? '红 9 蓝 8' : '红 8 蓝 9');
+  pushHistory(game, 'game', `第 ${game.round} 局开始：${teamLabel(startingTeam)}先手（${distributionText}），刺客已就位`, 'system');
   pushAudit(game, `开局 mode=${mode} seed=${game.keySeed} 先手=${startingTeam}`, 'system');
   emitSignal(game, 'newGame', { team: startingTeam });
   return game;
@@ -274,12 +332,12 @@ function unrevealedCountOfRole(game, role) {
 }
 
 function computeRemaining(game) {
-  const revealedRed = game.cards.reduce((n, c) => n + (c.revealed && c.role === 'red' ? 1 : 0), 0);
-  const revealedBlue = game.cards.reduce((n, c) => n + (c.revealed && c.role === 'blue' ? 1 : 0), 0);
-  return {
-    red: Math.max(0, game.initialCounts.red - revealedRed),
-    blue: Math.max(0, game.initialCounts.blue - revealedBlue)
-  };
+  const out = {};
+  for (const [team, initial] of Object.entries(game.initialCounts || {})) {
+    const revealed = game.cards.reduce((n, c) => n + (c.revealed && c.role === team ? 1 : 0), 0);
+    out[team] = Math.max(0, initial - revealed);
+  }
+  return out;
 }
 
 function validateClue(game, rawWord, rawNumber, rawUnlimited) {
@@ -344,7 +402,7 @@ function resetTurnState(game, now = Date.now()) {
 
 function endTurnInternal(game, reasonText, now = Date.now(), explicitToTeam = null, emitSignalFlag = true) {
   const from = game.turn;
-  const to = explicitToTeam || otherTeam(from);
+  const to = explicitToTeam || nextActiveTeam(game, from);
   game.turn = to;
   resetTurnState(game, now);
   pushHistory(game, 'turn', `${reasonText}，轮到${teamLabel(to)}`, 'system', { team: to, fromTeam: from });
@@ -379,10 +437,11 @@ function giveClue(game, params, actor = 'host', now = Date.now()) {
   const force = Boolean(params.force) && actor === 'host';
   const allowReplace = actor === 'host' && Boolean(params.replace);
 
-  const targetTeam = actor === 'host' && (params.team === 'red' || params.team === 'blue')
+  const teams = game.teams || CLASSIC_TEAMS;
+  const targetTeam = actor === 'host' && teams.includes(params.team)
     ? params.team
     : game.turn;
-  if ((actor === 'red' || actor === 'blue') && targetTeam !== actor) {
+  if (teams.includes(actor) && targetTeam !== actor) {
     throw new GameError('只能在自己队伍回合发布线索', 403, 'NOT_YOUR_TURN');
   }
   if (actor !== 'host' && game.turn !== actor) {
@@ -412,7 +471,19 @@ function giveClue(game, params, actor = 'host', now = Date.now()) {
   for (const c of game.cards) c.tags = [];
 
   if (game.settings.autoStartTimerOnClue) {
-    startTimerFresh(game.timer, game.settings.timerSeconds || 90, now);
+    if (game.paused) {
+      const sec = game.settings.timerSeconds || 90;
+      game.timer = {
+        durationSec: sec,
+        running: false,
+        endsAt: null,
+        remainingMs: sec * 1000,
+        timedOut: false
+      };
+      game.resumeTimerOnUnpause = true;
+    } else {
+      startTimerFresh(game.timer, game.settings.timerSeconds || 90, now);
+    }
   } else {
     game.timer.timedOut = false;
   }
@@ -446,7 +517,7 @@ function revealCard(game, params, actor = 'host', now = Date.now()) {
   if (game.turnStage !== 'guess' && !force) {
     throw new GameError('尚未发布线索，确定要提前翻牌吗？', 409, 'BEFORE_CLUE');
   }
-  if (actor === 'red' || actor === 'blue') {
+  if ((game.teams || CLASSIC_TEAMS).includes(actor)) {
     if (actor !== game.turn) throw new GameError('还没轮到你的队伍翻牌', 403, 'NOT_YOUR_TURN');
     if (game.turnStage !== 'guess') throw new GameError('发线索后才能翻牌', 409, 'BEFORE_CLUE');
   }
@@ -459,19 +530,48 @@ function revealCard(game, params, actor = 'host', now = Date.now()) {
 
   const acting = game.turn;
   const roleText = teamLabel(card.role);
-  pushHistory(game, 'reveal', `翻开「${card.word}」→ ${roleText}`, actor, { team: acting, color: card.role, index: card.index });
+  const operativeName = params.operativeName ? cleanDisplayText(params.operativeName, 12) : '';
+  const sourceText = operativeName ? `${teamLabel(acting)}队员「${operativeName}」上报：` : '';
+  pushHistory(game, 'reveal', `${sourceText}翻开「${card.word}」→ ${roleText}`, actor, { team: acting, color: card.role, index: card.index, operativeName: operativeName || undefined });
 
   if (card.role === 'assassin') {
-    const winner = otherTeam(acting);
+    if ((game.teams || CLASSIC_TEAMS).length === 3) {
+      game.eliminatedTeams = Array.isArray(game.eliminatedTeams) ? game.eliminatedTeams : [];
+      if (!game.eliminatedTeams.includes(acting)) game.eliminatedTeams.push(acting);
+      game.elimination = { team: acting, index: card.index };
+      const survivors = activeTeams(game);
+      if (survivors.length === 1) {
+        const winner = survivors[0];
+        awardWin(game, winner, 'survival', `${teamLabel(acting)}误触刺客并退出，本局只剩一方。`, now);
+        if (operativeName) game.lastSignal.operativeName = operativeName;
+        return { card, outcome: 'assassin', winner, eliminatedTeam: acting };
+      }
+      endTurnInternal(game, `${teamLabel(acting)}误触刺客「${card.word}」，已退出本局`, now, null, false);
+      emitSignal(game, 'assassin', {
+        team: acting,
+        eliminatedTeam: acting,
+        continuing: true,
+        nextTurn: game.turn,
+        index: card.index,
+        operativeName: operativeName || undefined
+      });
+      return { card, outcome: 'assassin-eliminated', winner: null, eliminatedTeam: acting };
+    }
+    const winner = otherTeam(acting, game.teams || CLASSIC_TEAMS);
     awardWin(game, winner, 'assassin', `${teamLabel(acting)}误触刺客「${card.word}」。`, now);
+    game.lastSignal.team = acting;
+    game.lastSignal.fromTeam = acting;
+    game.lastSignal.index = card.index;
+    if (operativeName) game.lastSignal.operativeName = operativeName;
     return { card, outcome: 'assassin', winner };
   }
 
-  const remRed = unrevealedCountOfRole(game, 'red');
-  const remBlue = unrevealedCountOfRole(game, 'blue');
-  if (remRed === 0 || remBlue === 0) {
-    const winner = remRed === 0 && remBlue === 0 ? acting : (remRed === 0 ? 'red' : 'blue');
+  const eliminated = new Set(game.eliminatedTeams || []);
+  const completedTeam = (game.teams || CLASSIC_TEAMS).find(team => !eliminated.has(team) && unrevealedCountOfRole(game, team) === 0);
+  if (completedTeam) {
+    const winner = completedTeam;
     awardWin(game, winner, 'allFound', '全部己方特工已找出。', now);
+    if (operativeName) game.lastSignal.operativeName = operativeName;
     return { card, outcome: 'win', winner };
   }
 
@@ -479,23 +579,24 @@ function revealCard(game, params, actor = 'host', now = Date.now()) {
     game.guessesMade += 1;
     if (game.maxGuesses !== null && game.guessesMade >= game.maxGuesses) {
       endTurnInternal(game, `「${card.word}」猜中，已用完本回合可猜次数`, now, null, false);
-      emitSignal(game, 'reveal', { color: card.role, team: acting, index: card.index, turnEnded: true, nextTurn: game.turn });
+      emitSignal(game, 'reveal', { color: card.role, team: acting, index: card.index, turnEnded: true, nextTurn: game.turn, operativeName: operativeName || undefined });
       return { card, outcome: 'continue-ended', winner: null };
     }
-    emitSignal(game, 'reveal', { color: card.role, team: acting, index: card.index, keepGoing: true });
+    emitSignal(game, 'reveal', { color: card.role, team: acting, index: card.index, keepGoing: true, operativeName: operativeName || undefined });
     return { card, outcome: 'correct', winner: null };
   }
 
   const why = card.role === 'neutral' ? `「${card.word}」是平民` : `「${card.word}」属于${teamLabel(card.role)}`;
   endTurnInternal(game, why, now, null, false);
-  emitSignal(game, 'reveal', { color: card.role, team: acting, index: card.index, turnEnded: true, nextTurn: game.turn });
+  emitSignal(game, 'reveal', { color: card.role, team: acting, index: card.index, turnEnded: true, nextTurn: game.turn, operativeName: operativeName || undefined });
   return { card, outcome: card.role === 'neutral' ? 'neutral' : 'opponent', winner: null };
 }
 
 function endTurn(game, params = {}, actor = 'host', now = Date.now()) {
   if (game.phase !== 'playing') throw new GameError('本局已经结束', 409, 'GAME_OVER');
   if (game.paused && actor !== 'host') throw new GameError('游戏暂停中', 409, 'PAUSED');
-  const toTeam = params.toTeam === 'red' || params.toTeam === 'blue' ? params.toTeam : otherTeam(game.turn);
+  const teams = game.teams || CLASSIC_TEAMS;
+  const toTeam = teams.includes(params.toTeam) ? params.toTeam : nextActiveTeam(game);
   endTurnInternal(game, params.reason || (params.toTeam ? `裁判切换回合至${teamLabel(toTeam)}` : '手动结束回合'), now, toTeam);
   return { turn: game.turn };
 }
@@ -606,6 +707,10 @@ function unrevealCard(game, index, now = Date.now()) {
   card.revealed = false;
   card.revealedAt = null;
   card.revealedBy = null;
+  if (game.elimination && game.elimination.index === idx) {
+    game.eliminatedTeams = (game.eliminatedTeams || []).filter(team => team !== game.elimination.team);
+    game.elimination = null;
+  }
   if (game.phase === 'over') {
     if (game.scoreRecorded && game.lastAwardedWinner && game.score[game.lastAwardedWinner] > 0) {
       game.score[game.lastAwardedWinner] -= 1;
@@ -657,7 +762,7 @@ function forceOutcome(game, winner) {
     emitSignal(game, 'resume', {});
     return;
   }
-  if (winner !== 'red' && winner !== 'blue') throw new GameError('winner 必须是 red / blue / null');
+  if (!(game.teams || CLASSIC_TEAMS).includes(winner)) throw new GameError('winner 必须是当前队伍之一或 null');
   if (game.phase === 'over' && game.winner === winner) return;
   if (game.phase === 'over' && game.winner !== winner) {
     if (game.scoreRecorded && game.lastAwardedWinner && game.score[game.lastAwardedWinner] > 0) {
@@ -672,7 +777,7 @@ function forceOutcome(game, winner) {
 }
 
 function toggleTag(game, team, index, actor = team) {
-  if (team !== 'red' && team !== 'blue') throw new GameError('只有红蓝两队可以打标签');
+  if (!(game.teams || CLASSIC_TEAMS).includes(team)) throw new GameError('只有当前模式的队伍可以打标签');
   if (!game.settings.allowCaptainTag && actor !== 'host') {
     throw new GameError('主持人已关闭队长讨论标签功能', 403, 'TAG_DISABLED');
   }
@@ -758,6 +863,9 @@ function serializeState(game, viewer = { kind: 'public' }, extras = undefined) {
     rev: game.rev,
     serverTime: Date.now(),
     phase: game.phase,
+    teamMode: game.teamMode || 'classic',
+    teams: (game.teams || CLASSIC_TEAMS).slice(),
+    eliminatedTeams: (game.eliminatedTeams || []).slice(),
     winner: game.winner,
     winReason: game.winReason,
     turn: game.turn,
@@ -780,12 +888,13 @@ function serializeState(game, viewer = { kind: 'public' }, extras = undefined) {
     initialCounts: { ...game.initialCounts }
   };
 
-  base.captainOnline = extras && extras.captainOnline
-    ? { red: Boolean(extras.captainOnline.red), blue: Boolean(extras.captainOnline.blue) }
-    : { red: false, blue: false };
+  const teamIds = game.teams || CLASSIC_TEAMS;
+  base.captainOnline = Object.fromEntries(teamIds.map(team => [team, Boolean(extras && extras.captainOnline && extras.captainOnline[team])]));
 
-  if (kind === 'captain') {
+  if (kind === 'captain' || kind === 'operative') {
     base.viewerTeam = viewer.team;
+    base.viewerRole = kind;
+    if (kind === 'operative') base.viewerName = extras && extras.viewerName ? String(extras.viewerName) : '';
   }
 
   if (kind === 'host') {
@@ -806,9 +915,14 @@ function serializeState(game, viewer = { kind: 'public' }, extras = undefined) {
 
 module.exports = {
   ROLES,
+  CLASSIC_TEAMS,
+  TRIAD_TEAMS,
   DEFAULT_SETTINGS,
   GAMEPLAY_FIELDS,
   otherTeam,
+  activeTeams,
+  normalizeGameTeams,
+  nextActiveTeam,
   computeTimerRemaining,
   startTimerFresh,
   pushHistory,

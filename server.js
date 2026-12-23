@@ -4,9 +4,7 @@ const http = require('http');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
-const qrcode = require('qrcode-generator');
-
-const { loadConfig } = require('./src/config');
+const { loadConfig, validateConfig } = require('./src/config');
 const { WordBank } = require('./src/words');
 const { GameService } = require('./src/service');
 const {
@@ -30,29 +28,6 @@ const MIME = {
   '.ico': 'image/x-icon',
   '.txt': 'text/plain; charset=utf-8'
 };
-
-function makeQrSvg(text) {
-  const qr = qrcode(0, 'M');
-  qr.addData(String(text));
-  qr.make();
-  const count = qr.getModuleCount();
-  let d = '';
-  for (let r = 0; r < count; r++) {
-    let c = 0;
-    while (c < count) {
-      if (qr.isDark(r, c)) {
-        let w = 1;
-        while (c + w < count && qr.isDark(r, c + w)) w += 1;
-        d += `M${c} ${r}h${w}v1h-${w}z`;
-        c += w;
-      } else {
-        c += 1;
-      }
-    }
-  }
-  const size = count + 4;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 ${size} ${size}" shape-rendering="crispEdges"><rect x="-2" y="-2" width="${size}" height="${size}" fill="#ffffff" rx="0.8"/><path d="${d}" fill="#111827"/></svg>`;
-}
 
 function sendJson(res, status, obj, extraHeaders = {}) {
   const body = JSON.stringify(obj);
@@ -81,6 +56,10 @@ function readJsonBody(req, maxBytes = 256 * 1024) {
     });
     req.on('end', () => {
       if (!chunks.length) return resolve({});
+      const contentType = String(req.headers['content-type'] || '').toLowerCase();
+      if (!contentType.startsWith('application/json')) {
+        return reject(new GameError('POST 请求必须使用 application/json', 415, 'UNSUPPORTED_MEDIA_TYPE'));
+      }
       try {
         const raw = Buffer.concat(chunks).toString('utf8');
         const parsed = JSON.parse(raw);
@@ -99,7 +78,10 @@ function readJsonBody(req, maxBytes = 256 * 1024) {
 function createApp(options = {}) {
   const rootDir = options.rootDir || __dirname;
   const { config, file: configFile } = loadConfig(rootDir);
-  if (options.configOverride) Object.assign(config, options.configOverride);
+  if (options.configOverride) {
+    Object.assign(config, options.configOverride);
+    validateConfig(config);
+  }
 
   const publicDir = path.join(rootDir, 'public');
   const basePath = config.basePath || '';
@@ -114,16 +96,7 @@ function createApp(options = {}) {
     persistState: options.persistState !== undefined ? options.persistState : config.persistState
   });
 
-  const qrCache = new Map();
   let boundPort = Number(config.port) || 8080;
-
-  function getQrCached(text) {
-    if (qrCache.has(text)) return qrCache.get(text);
-    const svg = makeQrSvg(text);
-    if (qrCache.size > 64) qrCache.clear();
-    qrCache.set(text, svg);
-    return svg;
-  }
 
   function getCookieHost() {
     return service.getHostCookieValue();
@@ -138,8 +111,16 @@ function createApp(options = {}) {
     const cookies = parseCookies(req.headers.cookie || '');
     const token = cookies.cn_cap || '';
     const session = service.getSession(token);
-    if (session) service.touchSession(token);
-    return { session, token };
+    if (session && (session.role || 'captain') === 'captain') service.touchSession(token);
+    return { session: session && (session.role || 'captain') === 'captain' ? session : null, token };
+  }
+
+  function getOperativeSession(req) {
+    const cookies = parseCookies(req.headers.cookie || '');
+    const token = cookies.cn_op || '';
+    const session = service.getSession(token);
+    if (session && session.role === 'operative') service.touchSession(token);
+    return { session: session && session.role === 'operative' ? session : null, token };
   }
 
   function requireHost(req) {
@@ -148,7 +129,19 @@ function createApp(options = {}) {
 
   function requireCaptain(req) {
     const { session, token } = getCaptainSession(req);
-    if (!session) throw new GameError('队长权限未解锁，请输入密码', 401, 'CAPTAIN_AUTH_REQUIRED');
+    if (!session) throw new GameError('队长权限未解锁，请输入 4 位数字 PIN', 401, 'CAPTAIN_AUTH_REQUIRED');
+    if (!(service.game.teams || ['red', 'blue']).includes(session.team)) {
+      throw new GameError('当前牌局不包含该队，请重新选择队伍', 401, 'CAPTAIN_AUTH_REQUIRED');
+    }
+    return { session, token };
+  }
+
+  function requireOperative(req) {
+    const { session, token } = getOperativeSession(req);
+    if (!session) throw new GameError('队员接入已失效，请重新选择队伍与代号', 401, 'OPERATIVE_AUTH_REQUIRED');
+    if (!(service.game.teams || ['red', 'blue']).includes(session.team)) {
+      throw new GameError('当前牌局不包含该队，请重新接入', 401, 'OPERATIVE_AUTH_REQUIRED');
+    }
     return { session, token };
   }
 
@@ -158,6 +151,10 @@ function createApp(options = {}) {
 
   function capCookieHeader(value, maxAge = 7 * 24 * 3600) {
     return `cn_cap=${encodeURIComponent(value)}; HttpOnly; Path=${cookiePath}; Max-Age=${maxAge}; SameSite=Lax`;
+  }
+
+  function opCookieHeader(value, maxAge = 7 * 24 * 3600) {
+    return `cn_op=${encodeURIComponent(value)}; HttpOnly; Path=${cookiePath}; Max-Age=${maxAge}; SameSite=Lax`;
   }
 
   function clearCookieHeader(name) {
@@ -178,20 +175,19 @@ function createApp(options = {}) {
     return {
       port,
       basePath,
+      teams: (service.game.teams || ['red', 'blue']).slice(),
+      teamMode: service.game.teamMode || 'classic',
       effectiveBase: base,
       lanUrls,
       localBase: `http://127.0.0.1:${port}${basePath}`,
       screenPath: `${basePath}/screen`,
       consolePath: `${basePath}/console`,
       captainPath: `${basePath}/captain`,
+      operativePath: `${basePath}/operative`,
       redCaptainUrl: redUrl,
       blueCaptainUrl: blueUrl,
       captainCommonUrl: `${base}/captain`,
-      qr: {
-        red: getQrCached(redUrl),
-        blue: getQrCached(blueUrl),
-        common: getQrCached(`${base}/captain`)
-      }
+      operativeCommonUrl: `${base}/operative`
     };
   }
 
@@ -263,7 +259,7 @@ function createApp(options = {}) {
 
     try {
       // 尾斜杠规范化，确保相对静态资源路径稳定
-      if (method === 'GET' && /^\/(console|screen|captain)\/$/.test(pathname)) {
+      if (method === 'GET' && /^\/(console|screen|captain|operative)\/$/.test(pathname)) {
         const qs = url.search || '';
         res.writeHead(302, { Location: `${basePath}${pathname.slice(0, -1)}${qs}` });
         return res.end();
@@ -275,6 +271,7 @@ function createApp(options = {}) {
       }
       if (method === 'GET' && pathname === '/screen') return serveHtml(res, 'screen.html');
       if (method === 'GET' && pathname === '/captain') return serveHtml(res, 'captain.html');
+      if (method === 'GET' && pathname === '/operative') return serveHtml(res, 'operative.html');
       if (method === 'GET' && pathname === '/console') {
         const key = url.searchParams.get('key');
         if (key && safeEqual(key, config.hostKey)) {
@@ -302,6 +299,11 @@ function createApp(options = {}) {
         } else if (view === 'captain') {
           const auth = requireCaptain(req);
           kind = 'captain';
+          team = auth.session.team;
+          sessionToken = auth.token;
+        } else if (view === 'operative') {
+          const auth = requireOperative(req);
+          kind = 'operative';
           team = auth.session.team;
           sessionToken = auth.token;
         }
@@ -390,6 +392,38 @@ function createApp(options = {}) {
         }
       }
 
+      // ---------- 普通队员接口（只读公开牌面 + 上报猜词） ----------
+      if (pathname.startsWith('/api/operative/')) {
+        if (method === 'POST' && pathname === '/api/operative/join') {
+          const body = await readJsonBody(req);
+          const session = service.joinOperative(body.team, body.displayName, ip);
+          return sendJson(res, 200, {
+            ok: true,
+            team: session.team,
+            state: service.serializeFor('operative', session.team, session.displayName)
+          }, { 'Set-Cookie': opCookieHeader(session.token) });
+        }
+        if (method === 'POST' && pathname === '/api/operative/logout') {
+          const { token } = getOperativeSession(req);
+          service.logoutCaptain(token);
+          return sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearCookieHeader('cn_op') });
+        }
+        if (method === 'GET' && pathname === '/api/operative/state') {
+          const { session } = requireOperative(req);
+          return sendJson(res, 200, { ok: true, state: service.serializeFor('operative', session.team, session.displayName) });
+        }
+        if (method === 'POST' && pathname === '/api/operative/guess') {
+          const { session } = requireOperative(req);
+          const body = await readJsonBody(req);
+          const result = service.operativeAction(session, 'guess', body);
+          return sendJson(res, 200, {
+            ok: true,
+            ...result,
+            state: service.serializeFor('operative', session.team, session.displayName)
+          });
+        }
+      }
+
       // ---------- 控制台接口 ----------
       if (pathname.startsWith('/api/host/')) {
         if (method === 'POST' && pathname === '/api/host/login') {
@@ -404,7 +438,7 @@ function createApp(options = {}) {
           return sendJson(
             res,
             200,
-            { ok: true, state: service.serializeFor('host'), passwords: { red: config.redPassword, blue: config.bluePassword } },
+            { ok: true, state: service.serializeFor('host'), passwords: { red: config.redPassword, blue: config.bluePassword, green: config.greenPassword } },
             { 'Set-Cookie': hostCookieHeader(getCookieHost()) }
           );
         }
@@ -425,6 +459,7 @@ function createApp(options = {}) {
             passwords: {
               red: config.redPassword,
               blue: config.bluePassword,
+              green: config.greenPassword,
               host: config.hostPassword
             },
             links: buildLinks(req),
@@ -474,7 +509,7 @@ function createApp(options = {}) {
             response.customWords = wordBank.getPackWords('custom');
           }
           if (body.type === 'changePassword' || body.type === 'regenerateHostKey') {
-            response.passwords = { red: config.redPassword, blue: config.bluePassword, host: config.hostPassword };
+            response.passwords = { red: config.redPassword, blue: config.bluePassword, green: config.greenPassword, host: config.hostPassword };
             response.links = buildLinks(req);
             response.consoleKeyUrl = `http://127.0.0.1:${boundPort}${basePath}/console?key=${config.hostKey}`;
           }
@@ -605,12 +640,12 @@ async function main() {
   console.log(`  【投影仪大屏地址（拖到扩展屏后 F11 全屏）】`);
   console.log(`    本机：http://127.0.0.1:${port}${base}/screen`);
   for (const u of lanList) console.log(`    局域网：http://${u.address}:${port}${base}/screen   (${u.name})`);
-  console.log(`  【手机队长入口（需与电脑同一 Wi-Fi，或端口映射地址）】`);
-  console.log(`    ${lanBase}/captain`);
+  console.log(`  【手机队长入口（4 位数字 PIN）】\n    ${lanBase}/captain`);
+  console.log(`  【普通队员入口（选队伍 + 行动代号，无需 PIN）】\n    ${lanBase}/operative`);
   for (const u of lanList.slice(1)) console.log(`    备用网卡：http://${u.address}:${port}${base}/captain`);
   console.log('  ----------------------------------------------------------------');
-  console.log(`  红队队长密码：${cfg.redPassword}     蓝队队长密码：${cfg.bluePassword}`);
-  console.log(`  控制台密码  ：${cfg.hostPassword}   （也可在控制台内查看与修改）`);
+  console.log(`  红队 PIN：${cfg.redPassword}   蓝队 PIN：${cfg.bluePassword}   绿队 PIN：${cfg.greenPassword}（三队模式）`);
+  console.log(`  控制台密码：${cfg.hostPassword}   （也可在控制台内查看与修改）`);
   console.log(`  健康检查    ：${lanBase}/api/health`);
   console.log(`  提示：Windows 防火墙首次弹窗请勾选“专用网络”允许访问。`);
   console.log(`${line}\n`);
@@ -638,4 +673,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createApp, makeQrSvg };
+module.exports = { createApp };

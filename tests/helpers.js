@@ -26,6 +26,7 @@ async function startTestApp(t, overrides = {}, persistState = false) {
       host: '127.0.0.1',
       openBrowser: false,
       persistState,
+      greenPassword: '7903',
       ...(overrides.configOverride || {})
     }
   });
@@ -133,7 +134,7 @@ async function hostCookie(app) {
 async function captainLogin(app, team, password) {
   const r = await httpJson(`http://127.0.0.1:${app.port}`, '/api/captain/login', {
     method: 'POST',
-    body: { team, password: password || (team === 'red' ? app.config.redPassword : app.config.bluePassword) }
+    body: { team, password: password || app.config[`${team}Password`] }
   });
   return r;
 }

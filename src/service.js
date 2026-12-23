@@ -4,6 +4,17 @@ const path = require('path');
 const { EventEmitter } = require('events');
 const { WordBank } = require('./words');
 const { saveConfig } = require('./config');
+
+const TEAM_IDS = ['red', 'blue', 'green'];
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function isTeam(team) {
+  return TEAM_IDS.includes(team);
+}
+
+function passwordForTeam(config, team) {
+  return config[`${team}Password`];
+}
 const engine = require('./engine');
 const {
   GameError,
@@ -61,6 +72,7 @@ class GameService extends EventEmitter {
     }
     if (loaded && loaded.game && Array.isArray(loaded.game.cards) && loaded.game.cards.length === 25) {
       this.game = loaded.game;
+      engine.normalizeGameTeams(this.game);
       this.game.settings = engine.sanitizeSettingsPatch({ ...engine.DEFAULT_SETTINGS }, this.game.settings || {});
       this.game.packMix = this.wordBank.cleanPackMix(this.game.packMix || this.wordBank.defaultPackMix());
       this.game.bannedWords = Array.isArray(this.game.bannedWords) ? this.game.bannedWords : [];
@@ -70,7 +82,11 @@ class GameService extends EventEmitter {
       this.redoStack = Array.isArray(loaded.redoStack) ? loaded.redoStack.slice(-30) : [];
       if (Array.isArray(loaded.sessions)) {
         for (const s of loaded.sessions) {
-          if (s && s.token && (s.team === 'red' || s.team === 'blue')) this.sessions.set(s.token, s);
+          if (s && s.token && isTeam(s.team)) {
+            if (!s.createdAt) s.createdAt = Date.now();
+            if (!s.role) s.role = 'captain';
+            this.sessions.set(s.token, s);
+          }
         }
       }
       // 停机期间到期的计时器安静结算为超时（不在恢复时突然自动换队）
@@ -137,6 +153,14 @@ class GameService extends EventEmitter {
       this.pushUndoSnapshot(`开局（${mode}）`, actor);
     }
     this.game = candidate;
+    const removedTokens = [];
+    for (const [token, session] of this.sessions) {
+      if (!(candidate.teams || ['red', 'blue']).includes(session.team)) {
+        this.sessions.delete(token);
+        removedTokens.push(token);
+      }
+    }
+    this.closeSseForSessionTokens(removedTokens);
     this.redoStack = [];
     this.afterCommit(actor, recordUndo);
     return candidate;
@@ -247,6 +271,12 @@ class GameService extends EventEmitter {
     if (!token) return null;
     const s = this.sessions.get(token);
     if (!s) return null;
+    if (Date.now() - (s.createdAt || 0) >= SESSION_TTL_MS) {
+      this.sessions.delete(token);
+      this.closeSseForSessionTokens([token]);
+      this.scheduleSave();
+      return null;
+    }
     return s;
   }
 
@@ -277,19 +307,20 @@ class GameService extends EventEmitter {
   }
 
   loginCaptain(team, password, ip = '') {
-    if (team !== 'red' && team !== 'blue') throw new GameError('请选择红队或蓝队队长', 400, 'BAD_TEAM');
+    const activeTeams = this.game.teams || ['red', 'blue'];
+    if (!activeTeams.includes(team)) throw new GameError('请选择当前模式中的队伍', 400, 'BAD_TEAM');
     this.checkLoginRateLimit(ip || 'unknown');
-    const expected = team === 'red' ? this.config.redPassword : this.config.bluePassword;
-    if (!safeEqual(password || '', expected)) {
+    const expected = passwordForTeam(this.config, team);
+    if (!/^\d{4}$/.test(String(password || '')) || !safeEqual(password || '', expected)) {
       this.recordLoginAttempt(ip || 'unknown');
       engine.pushAudit(this.game, `队长登录失败：${teamLabel(team)}密码错误，来源 IP=${ip || '未知'}`, 'auth');
       this.scheduleBroadcast();
       this.scheduleSave();
-      throw new GameError(`${teamLabel(team)}密码不正确，请核对控制台显示的密码`, 401, 'BAD_PASSWORD');
+      throw new GameError(`${teamLabel(team)} PIN 不正确，请核对控制台显示的 4 位数字`, 401, 'BAD_PASSWORD');
     }
     this.clearLoginAttempts(ip || 'unknown');
     const token = randomHex(24);
-    const session = { token, team, createdAt: Date.now(), lastSeenAt: Date.now(), ip: String(ip || '') };
+    const session = { token, team, role: 'captain', createdAt: Date.now(), lastSeenAt: Date.now(), ip: String(ip || '') };
     this.sessions.set(token, session);
     engine.pushAudit(this.game, `${teamLabel(team)}队长登录成功，IP=${ip || '未知'}`, 'auth');
     this.scheduleSave();
@@ -301,11 +332,59 @@ class GameService extends EventEmitter {
     const s = token ? this.sessions.get(token) : null;
     if (token) this.sessions.delete(token);
     if (s) {
-      engine.pushAudit(this.game, `${teamLabel(s.team)}队长主动退出登录`, 'auth');
+      engine.pushAudit(this.game, `${teamLabel(s.team)}${s.role === 'operative' ? `队员 ${s.displayName || ''}` : '队长'}主动退出登录`, 'auth');
       this.scheduleBroadcast();
       this.scheduleSave();
     }
     return s;
+  }
+
+  joinOperative(team, displayName, ip = '') {
+    const activeTeams = this.game.teams || ['red', 'blue'];
+    if (!activeTeams.includes(team)) throw new GameError('请选择当前模式中的队伍', 400, 'BAD_TEAM');
+    const name = cleanDisplayText(displayName, 12).replace(/\s+/g, '');
+    if (!name) throw new GameError('请输入 1～12 字的队员代号', 400, 'BAD_OPERATIVE_NAME');
+    const existing = [...this.sessions.values()].filter(s => s.role === 'operative' && s.team === team);
+    if (existing.length >= 12) {
+      existing.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+      this.sessions.delete(existing[0].token);
+      this.closeSseForSessionTokens([existing[0].token]);
+    }
+    const token = randomHex(24);
+    const session = {
+      token,
+      team,
+      role: 'operative',
+      displayName: name,
+      createdAt: Date.now(),
+      lastSeenAt: Date.now(),
+      ip: String(ip || '')
+    };
+    this.sessions.set(token, session);
+    engine.pushAudit(this.game, `${teamLabel(team)}队员「${name}」接入，IP=${ip || '未知'}`, 'auth');
+    this.scheduleSave();
+    this.scheduleBroadcast();
+    return session;
+  }
+
+  operativeAction(session, type, params = {}) {
+    if (!session || session.role !== 'operative' || !isTeam(session.team)) {
+      throw new GameError('队员接入已失效，请重新选择队伍', 401, 'OPERATIVE_AUTH_REQUIRED');
+    }
+    if (type !== 'guess') throw new GameError(`未知的队员操作：${type}`, 404, 'UNKNOWN_ACTION');
+    if (this.game.paused) throw new GameError('游戏暂停中，请等待主持人继续', 409, 'PAUSED');
+    if (this.game.phase !== 'playing') throw new GameError('本局已结束，请等待下一局', 409, 'GAME_OVER');
+    if (this.game.turn !== session.team) throw new GameError('还没轮到你们队伍上报', 403, 'NOT_YOUR_TURN');
+    if (this.game.turnStage !== 'guess') throw new GameError('队长发布线索后才能上报猜词', 409, 'BEFORE_CLUE');
+    if (this.game.settings.allowOperativeReveal === false) {
+      throw new GameError('主持人已暂停队员上报，请口头告知主持人', 403, 'OPERATIVE_REVEAL_DISABLED');
+    }
+    return this.transact(`队员上报猜词（${teamLabel(session.team)}·${session.displayName}）`, session.team, draft => {
+      return engine.revealCard(draft, {
+        index: params.index,
+        operativeName: session.displayName
+      }, session.team);
+    });
   }
 
   closeSseForSessionTokens(tokens) {
@@ -322,16 +401,16 @@ class GameService extends EventEmitter {
     }
   }
 
-  revokeSessions(target = 'all') {
+  revokeSessions(target = 'all', role = null) {
     const removedTokens = [];
     for (const [token, s] of this.sessions) {
-      if (target === 'all' || s.team === target) {
+      if ((target === 'all' || s.team === target) && (!role || (s.role || 'captain') === role)) {
         this.sessions.delete(token);
         removedTokens.push(token);
       }
     }
     this.closeSseForSessionTokens(removedTokens);
-    engine.pushAudit(this.game, `管理员吊销了${target === 'all' ? '全部队长' : teamLabel(target) + '队长'}的登录会话（${removedTokens.length} 个）`, 'host');
+    engine.pushAudit(this.game, `管理员吊销了${target === 'all' ? '全部队伍' : teamLabel(target)}的${role === 'operative' ? '队员' : role === 'captain' ? '队长' : '移动端'}会话（${removedTokens.length} 个）`, 'host');
     this.scheduleSave();
     this.scheduleBroadcast();
     return removedTokens.length;
@@ -341,25 +420,26 @@ class GameService extends EventEmitter {
 
   getPresence() {
     const now = Date.now();
-    const result = {
-      red: { devices: 0, online: false, ips: [], sessions: 0, lastSeenAgoSec: null },
-      blue: { devices: 0, online: false, ips: [], sessions: 0, lastSeenAgoSec: null }
-    };
+    const result = {};
+    for (const team of this.game.teams || ['red', 'blue']) {
+      result[team] = { devices: 0, online: false, ips: [], sessions: 0, lastSeenAgoSec: null, operatives: 0 };
+    }
     for (const c of this.sseClients.values()) {
-      if (c.kind === 'captain' && (c.team === 'red' || c.team === 'blue')) {
+      if (c.kind === 'captain' && result[c.team]) {
         const r = result[c.team];
         r.devices += 1;
         if (!r.ips.includes(c.ip)) r.ips.push(c.ip);
       }
+      if (c.kind === 'operative' && result[c.team]) result[c.team].operatives += 1;
     }
     for (const s of this.sessions.values()) {
       const r = result[s.team];
-      if (!r) continue;
+      if (!r || s.role === 'operative') continue;
       r.sessions += 1;
       const ago = Math.max(0, Math.floor((now - (s.lastSeenAt || now)) / 1000));
       if (r.lastSeenAgoSec === null || ago < r.lastSeenAgoSec) r.lastSeenAgoSec = ago;
     }
-    for (const team of ['red', 'blue']) {
+    for (const team of Object.keys(result)) {
       const r = result[team];
       r.online = r.devices > 0 || (r.lastSeenAgoSec !== null && r.lastSeenAgoSec <= 45);
     }
@@ -367,19 +447,21 @@ class GameService extends EventEmitter {
   }
 
   buildHostExtras() {
-    const totals = { red: 0, blue: 0, neutral: 0, assassin: 0 };
-    const unrevealed = { red: 0, blue: 0, neutral: 0, assassin: 0 };
+    const totals = { red: 0, blue: 0, green: 0, neutral: 0, assassin: 0 };
+    const unrevealed = { red: 0, blue: 0, green: 0, neutral: 0, assassin: 0 };
     for (const c of this.game.cards) {
       if (totals[c.role] !== undefined) totals[c.role] += 1;
       if (!c.revealed && unrevealed[c.role] !== undefined) unrevealed[c.role] += 1;
     }
     const words = new Set(this.game.cards.map(c => c.word));
-    const sseCounts = { host: 0, captainRed: 0, captainBlue: 0, public: 0 };
+    const sseCounts = { host: 0, captainRed: 0, captainBlue: 0, captainGreen: 0, operatives: 0, public: 0 };
     for (const c of this.sseClients.values()) {
       if (c.kind === 'host') sseCounts.host += 1;
       else if (c.kind === 'public') sseCounts.public += 1;
-      else if (c.team === 'red') sseCounts.captainRed += 1;
-      else if (c.team === 'blue') sseCounts.captainBlue += 1;
+      else if (c.kind === 'operative') sseCounts.operatives += 1;
+      else if (c.kind === 'captain' && c.team === 'red') sseCounts.captainRed += 1;
+      else if (c.kind === 'captain' && c.team === 'blue') sseCounts.captainBlue += 1;
+      else if (c.kind === 'captain' && c.team === 'green') sseCounts.captainGreen += 1;
     }
 
     return {
@@ -390,8 +472,8 @@ class GameService extends EventEmitter {
         roleTotals: totals,
         roleUnrevealed: unrevealed,
         uniqueWords: words.size,
-        boardHealthy: words.size === 25 && (totals.red + totals.blue + totals.neutral + totals.assassin) === 25,
-        countMismatch: totals.red !== this.game.initialCounts.red || totals.blue !== this.game.initialCounts.blue,
+        boardHealthy: words.size === 25 && Object.values(totals).reduce((sum, count) => sum + count, 0) === 25,
+        countMismatch: (this.game.teams || ['red', 'blue']).some(team => totals[team] !== this.game.initialCounts[team]),
         sseCounts,
         packErrors: this.wordBank.errors,
         poolPreview: this.wordBank.previewPool(this.game.packMix, this.game.bannedWords),
@@ -406,14 +488,19 @@ class GameService extends EventEmitter {
     };
   }
 
-  serializeFor(kind, team) {
+  serializeFor(kind, team, viewerName = '') {
     const presence = this.getPresence();
-    const extras = { captainOnline: { red: presence.red.online, blue: presence.blue.online } };
+    const extras = {
+      captainOnline: Object.fromEntries(Object.entries(presence).map(([team, value]) => [team, value.online])),
+      viewerName
+    };
     if (kind === 'host') {
       Object.assign(extras, this.buildHostExtras());
       return engine.serializeState(this.game, { kind: 'host' }, extras);
     }
-    if (kind === 'captain') return engine.serializeState(this.game, { kind: 'captain', team }, extras);
+    if (kind === 'captain' || kind === 'operative') {
+      return engine.serializeState(this.game, { kind, team }, extras);
+    }
     return engine.serializeState(this.game, { kind: 'public' }, extras);
   }
 
@@ -433,7 +520,7 @@ class GameService extends EventEmitter {
     }
     const cache = {};
     const getPayload = (kind, team) => {
-      const key = kind === 'captain' ? `captain:${team}` : kind;
+      const key = (kind === 'captain' || kind === 'operative') ? `${kind}:${team}` : kind;
       if (!cache[key]) cache[key] = JSON.stringify(this.serializeFor(kind, team));
       return cache[key];
     };
@@ -471,14 +558,14 @@ class GameService extends EventEmitter {
     client.heartbeat = setInterval(() => {
       try {
         res.write(`: ping ${Date.now()}\n\n`);
-        if (kind === 'captain' && sessionToken) this.touchSession(sessionToken);
+        if ((kind === 'captain' || kind === 'operative') && sessionToken) this.touchSession(sessionToken);
       } catch {
         this.removeSseClient(id);
       }
     }, 15000);
     if (client.heartbeat.unref) client.heartbeat.unref();
 
-    if (kind === 'captain') this.scheduleBroadcast();
+    if (kind === 'captain' || kind === 'operative') this.scheduleBroadcast();
     return id;
   }
 
@@ -498,7 +585,7 @@ class GameService extends EventEmitter {
   }
 
   assertCaptainCanAct(session, actionType) {
-    if (!session || (session.team !== 'red' && session.team !== 'blue')) {
+    if (!session || !(this.game.teams || ['red', 'blue']).includes(session.team) || session.role === 'operative') {
       throw new GameError('请先输入队长密码解锁权限', 401, 'AUTH_REQUIRED');
     }
     if (this.game.paused) throw new GameError('游戏暂停中，请稍等主持人继续', 409, 'PAUSED');
@@ -603,7 +690,8 @@ class GameService extends EventEmitter {
       case 'forceTurn':
         return this.transact('控制台强制换队', 'host', draft => {
           const to = params.team;
-          if (to !== 'red' && to !== 'blue') throw new GameError('team 必须是 red 或 blue');
+          if (!(draft.teams || ['red', 'blue']).includes(to)) throw new GameError('team 必须是当前模式中的队伍');
+          if ((draft.eliminatedTeams || []).includes(to)) throw new GameError('该队已因刺客退出本局，不能强制行动');
           engine.endTurn(draft, { toTeam: to, reason: `裁判直接指定由${teamLabel(to)}行动` }, 'host');
         });
 
@@ -675,14 +763,14 @@ class GameService extends EventEmitter {
 
       case 'addScore':
         return this.transact('手动加分', 'host', draft => {
-          if (draft.score[params.team] === undefined) throw new GameError('team 必须是 red 或 blue');
+          if (!(draft.teams || ['red', 'blue']).includes(params.team)) throw new GameError('team 必须是当前模式中的队伍');
           draft.score[params.team] += 1;
           engine.pushHistory(draft, 'score', `${teamLabel(params.team)}胜场 +1（手动记分）`, 'host');
         }, { snapshot: true });
 
       case 'resetScore':
         return this.transact('清零胜场比分', 'host', draft => {
-          draft.score = { red: 0, blue: 0 };
+          draft.score = Object.fromEntries((draft.teams || ['red', 'blue']).map(team => [team, 0]));
           engine.pushHistory(draft, 'score', '胜场比分已清零', 'host');
         }, { snapshot: true });
 
@@ -725,27 +813,34 @@ class GameService extends EventEmitter {
       }
 
       case 'revokeSessions': {
-        const n = this.revokeSessions(params.team || 'all');
+        const n = this.revokeSessions(params.team || 'all', 'captain');
+        return { revoked: n };
+      }
+
+      case 'revokeOperatives': {
+        const n = this.revokeSessions(params.team || 'all', 'operative');
         return { revoked: n };
       }
 
       case 'changePassword': {
         const target = params.target;
         const password = String(params.password || '').trim();
-        if (!['red', 'blue', 'host'].includes(target)) throw new GameError('target 必须是 red / blue / host');
-        if (password.length < 4 || password.length > 32) throw new GameError('密码长度需为 4～32 位');
-        if (/\s/.test(password)) throw new GameError('密码不能包含空格');
-        if (target === 'red' && password === this.config.bluePassword) throw new GameError('红队密码不能与蓝队密码相同');
-        if (target === 'blue' && password === this.config.redPassword) throw new GameError('蓝队密码不能与红队密码相同');
+        if (![...TEAM_IDS, 'host'].includes(target)) throw new GameError('target 必须是 red / blue / green / host');
+        if (target === 'host') {
+          if (password.length < 4 || password.length > 32 || /\s/.test(password)) {
+            throw new GameError('控制台密码需为 4～32 位且不含空格');
+          }
+        } else {
+          if (!/^\d{4}$/.test(password)) throw new GameError('队长 PIN 必须恰好是 4 位数字');
+          const conflict = TEAM_IDS.some(team => team !== target && passwordForTeam(this.config, team) === password);
+          if (conflict) throw new GameError('三队 PIN 必须互不相同');
+        }
 
         const shouldRevoke = params.revoke !== false;
         let revoked = 0;
-        if (target === 'red') {
-          this.config.redPassword = password;
-          if (shouldRevoke) revoked = this.revokeSessions('red');
-        } else if (target === 'blue') {
-          this.config.bluePassword = password;
-          if (shouldRevoke) revoked = this.revokeSessions('blue');
+        if (isTeam(target)) {
+          this.config[`${target}Password`] = password;
+          if (shouldRevoke) revoked = this.revokeSessions(target, 'captain');
         } else {
           this.config.hostPassword = password;
           this.revokeAllHostSseExceptCurrent();
@@ -772,6 +867,7 @@ class GameService extends EventEmitter {
           throw new GameError('存档格式不正确（缺少 25 张卡牌的 game 对象）');
         }
         const draft = clone(b.game);
+        engine.normalizeGameTeams(draft);
         draft.settings = engine.sanitizeSettingsPatch({ ...engine.DEFAULT_SETTINGS }, draft.settings || {});
         draft.packMix = this.wordBank.cleanPackMix(draft.packMix || this.wordBank.defaultPackMix());
         draft.history = Array.isArray(draft.history) ? draft.history : [];
@@ -790,7 +886,7 @@ class GameService extends EventEmitter {
 
       case 'factoryResetGame':
         this.startFreshGame('fresh', {}, 'host', false);
-        this.game.score = { red: 0, blue: 0 };
+        this.game.score = Object.fromEntries((this.game.teams || ['red', 'blue']).map(team => [team, 0]));
         this.game.round = 1;
         this.undoStack = [];
         this.redoStack = [];

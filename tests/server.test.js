@@ -32,7 +32,7 @@ async function postCaptain(app, cookie, pathPart, body = {}) {
 
 test('公共 SSE 流绝不泄露未翻底牌、密码、密钥种子；主持人翻牌后实时推送', async t => {
   const app = await startTestApp(t, {
-    configOverride: { redPassword: 'RedSecretAAA', bluePassword: 'BlueSecretBBB' }
+    configOverride: { redPassword: '1357', bluePassword: '2468' }
   });
   const base = `http://127.0.0.1:${app.port}`;
   const hc = await hostCookie(app);
@@ -46,8 +46,8 @@ test('公共 SSE 流绝不泄露未翻底牌、密码、密钥种子；主持人
     assert.equal('role' in c, false);
   }
   const raw1 = JSON.stringify(pub1);
-  assert.ok(!raw1.includes('RedSecretAAA'));
-  assert.ok(!raw1.includes('BlueSecretBBB'));
+  assert.ok(!raw1.includes('1357'));
+  assert.ok(!raw1.includes('2468'));
   assert.ok(!raw1.includes(app.config.hostKey));
   assert.ok(!raw1.includes(app.service.game.keySeed));
 
@@ -75,15 +75,15 @@ test('公共 SSE 流绝不泄露未翻底牌、密码、密钥种子；主持人
   for (const p of ['/', '/screen', '/captain', '/console', '/api/public/links', '/api/health']) {
     const r = await httpJson(base, p);
     assert.equal(r.status, 200);
-    assert.ok(!r.raw.includes('RedSecretAAA'));
-    assert.ok(!r.raw.includes('BlueSecretBBB'));
+    assert.ok(!r.raw.includes('1357'));
+    assert.ok(!r.raw.includes('2468'));
     assert.ok(!r.raw.includes(app.config.hostKey), `${p} 泄露了 hostKey`);
   }
 });
 
 test('队长鉴权、回合权限、标签隔离与权限提升拦截', async t => {
   const app = await startTestApp(t, {
-    configOverride: { redPassword: 'RedPassUnique1', bluePassword: 'BluePassUnique2' }
+    configOverride: { redPassword: '1357', bluePassword: '2468' }
   });
   const base = `http://127.0.0.1:${app.port}`;
   const hc = await hostCookie(app);
@@ -99,7 +99,7 @@ test('队长鉴权、回合权限、标签隔离与权限提升拦截', async t 
 
   // 错误密码、跨队密码均失败
   assert.equal((await captainLogin(app, 'red', 'wrong')).status, 401);
-  assert.equal((await captainLogin(app, 'blue', 'RedPassUnique1')).status, 401);
+  assert.equal((await captainLogin(app, 'blue', '1357')).status, 401);
 
   // 正确登录
   const redLogin = await captainLogin(app, 'red');
@@ -143,7 +143,7 @@ test('队长鉴权、回合权限、标签隔离与权限提升拦截', async t 
 
 test('控制台 ?key= 换 Cookie、路径穿越防护、改密码踢下线与红蓝密码互斥', async t => {
   const app = await startTestApp(t, {
-    configOverride: { redPassword: 'RedPassAAA123', bluePassword: 'BluePassBBB456' }
+    configOverride: { redPassword: '1357', bluePassword: '2468' }
   });
   const base = `http://127.0.0.1:${app.port}`;
 
@@ -169,24 +169,26 @@ test('控制台 ?key= 换 Cookie、路径穿越防护、改密码踢下线与红
   // 红队长登录后改红密码 → 旧 cookie 立即失效，蓝不受影响
   const redOld = await captainLogin(app, 'red');
   const blueOld = await captainLogin(app, 'blue');
-  const chg = await postHost(app, goodKey.cookie, 'changePassword', { target: 'red', password: 'RedNewPass789', revoke: true });
+  const chg = await postHost(app, goodKey.cookie, 'changePassword', { target: 'red', password: '8642', revoke: true });
   assert.equal(chg.status, 200, chg.raw);
   assert.ok(chg.json.revoked >= 1);
 
   assert.equal((await httpJson(base, '/api/captain/state', { cookie: redOld.cookie })).status, 401);
   assert.equal((await httpJson(base, '/api/captain/state', { cookie: blueOld.cookie })).status, 200);
-  assert.equal((await captainLogin(app, 'red', 'RedPassAAA123')).status, 401);
-  assert.equal((await captainLogin(app, 'red', 'RedNewPass789')).status, 200);
+  assert.equal((await captainLogin(app, 'red', '1357')).status, 401);
+  assert.equal((await captainLogin(app, 'red', '8642')).status, 200);
 
-  // 红蓝密码不能相同
-  const samePw = await postHost(app, goodKey.cookie, 'changePassword', { target: 'blue', password: 'RedNewPass789' });
+  // 三队 PIN 必须恰好为四位数字且互不相同
+  const samePw = await postHost(app, goodKey.cookie, 'changePassword', { target: 'blue', password: '8642' });
   assert.equal(samePw.status, 400);
+  const alphaPw = await postHost(app, goodKey.cookie, 'changePassword', { target: 'blue', password: 'BlueNew999' });
+  assert.equal(alphaPw.status, 400);
 
   // 备份文件里不包含密码字段或登录令牌
   const backup = await httpJson(base, '/api/host/backup', { cookie: goodKey.cookie });
   assert.equal(backup.status, 200);
   assert.equal('passwords' in backup.json.game.settings, false);
-  assert.ok(!backup.raw.includes('RedNewPass789'));
+  assert.ok(!backup.raw.includes('8642'));
   assert.ok(!backup.raw.includes('sessions'));
 
   // 恢复备份正常工作
@@ -298,4 +300,121 @@ test('登录防爆破限流：同 IP 连续错误密码后返回 429', async t =
   assert.equal('auditLog' in pub, false);
   assert.ok(app.service.game.auditLog.some(a => a.text.includes('密码错误')));
   assert.equal(fs.existsSync(path.join(app.service.rootDir, 'data', 'words', 'classic-plus.json')), true);
+});
+
+
+test('普通队员接入只见公开牌面，可在本队猜测阶段上报并自动翻牌', async t => {
+  const app = await startTestApp(t);
+  const base = `http://127.0.0.1:${app.port}`;
+  const hc = await hostCookie(app);
+  await postHost(app, hc, 'forceTurn', { team: 'red' });
+
+  const red = await httpJson(base, '/api/operative/join', {
+    method: 'POST', body: { team: 'red', displayName: '夜莺' }
+  });
+  const blue = await httpJson(base, '/api/operative/join', {
+    method: 'POST', body: { team: 'blue', displayName: '北斗' }
+  });
+  assert.equal(red.status, 200, red.raw);
+  assert.match(red.headers['set-cookie'][0], /cn_op=.*HttpOnly/i);
+  assert.equal(red.json.state.viewerRole, 'operative');
+  assert.equal(red.json.state.viewerName, '夜莺');
+  assert.equal(red.json.state.cards.every(c => c.color === null && !('role' in c)), true);
+  assert.equal((await httpJson(base, '/api/captain/state', { cookie: red.cookie })).status, 401);
+  assert.equal((await httpJson(base, '/api/host/bootstrap', { cookie: red.cookie })).status, 401);
+
+  const redSse = readNextSseState(base, '/api/events?view=operative', {
+    cookie: red.cookie, predicate: s => s.turnStage === 'guess'
+  });
+  const blueSse = readNextSseState(base, '/api/events?view=operative', {
+    cookie: blue.cookie, predicate: s => s.turnStage === 'guess'
+  });
+  await postHost(app, hc, 'giveClue', { word: '队员上报测试', number: 2, force: true });
+  const [redStream, blueStream] = await Promise.all([redSse, blueSse]);
+  assert.equal(redStream.viewerTeam, 'red');
+  assert.equal(blueStream.viewerTeam, 'blue', '不同队伍队员 SSE 不得共用视图缓存');
+  const wrongTurn = await httpJson(base, '/api/operative/guess', {
+    method: 'POST', cookie: blue.cookie, body: { index: 0 }
+  });
+  assert.equal(wrongTurn.status, 403);
+
+  const ownIndex = app.service.game.cards.find(c => c.role === 'red').index;
+  const revealed = await httpJson(base, '/api/operative/guess', {
+    method: 'POST', cookie: red.cookie, body: { index: ownIndex }
+  });
+  assert.equal(revealed.status, 200, revealed.raw);
+  assert.equal(revealed.json.state.cards[ownIndex].revealed, true);
+  assert.equal(revealed.json.state.cards[ownIndex].color, 'red');
+  assert.equal(revealed.json.state.cards.filter(c => !c.revealed).every(c => c.color === null && !('role' in c)), true);
+  assert.ok(revealed.json.state.history.some(h => h.operativeName === '夜莺'));
+  assert.equal(revealed.json.state.lastSignal.operativeName, '夜莺');
+
+  const duplicate = await httpJson(base, '/api/operative/guess', {
+    method: 'POST', cookie: red.cookie, body: { index: ownIndex }
+  });
+  assert.equal(duplicate.status, 409);
+  assert.equal(duplicate.json.code, 'ALREADY_REVEALED');
+
+  await postHost(app, hc, 'updateSettings', { settings: { allowOperativeReveal: false } });
+  const otherIndex = app.service.game.cards.find(c => !c.revealed).index;
+  const disabled = await httpJson(base, '/api/operative/guess', {
+    method: 'POST', cookie: red.cookie, body: { index: otherIndex }
+  });
+  assert.equal(disabled.status, 403);
+  assert.equal(disabled.json.code, 'OPERATIVE_REVEAL_DISABLED');
+
+  const token = red.cookie.split('=')[1];
+  app.service.sessions.get(token).createdAt = Date.now() - 8 * 24 * 3600 * 1000;
+  assert.equal((await httpJson(base, '/api/operative/state', { cookie: red.cookie })).status, 401);
+});
+
+
+test('三队模式 HTTP 全流程：绿队 PIN、队员上报、刺客出局与切回两队踢会话', async t => {
+  const app = await startTestApp(t, { configOverride: { greenPassword: '7903' } });
+  const base = `http://127.0.0.1:${app.port}`;
+  const hc = await hostCookie(app);
+  assert.equal((await captainLogin(app, 'green')).status, 400, '经典局不能提前登录绿队');
+
+  await postHost(app, hc, 'updateSettings', { settings: { teamMode: 'triad', startTeamMode: 'red' } });
+  const game = await postHost(app, hc, 'newGame', { mode: 'fresh' });
+  assert.equal(game.status, 200, game.raw);
+  assert.deepEqual(game.json.state.teams, ['red', 'blue', 'green']);
+  assert.equal(game.json.state.initialCounts.red, 8);
+  assert.equal(game.json.state.initialCounts.blue, 7);
+  assert.equal(game.json.state.initialCounts.green, 7);
+  assert.equal(game.json.state.cards.filter(c => c.role === 'neutral').length, 2);
+
+  const green = await captainLogin(app, 'green');
+  assert.equal(green.status, 200, green.raw);
+  assert.equal(green.json.state.cards.every(c => c.color !== null), true);
+  const op = await httpJson(base, '/api/operative/join', {
+    method: 'POST', body: { team: 'green', displayName: '青苔' }
+  });
+  assert.equal(op.status, 200, op.raw);
+  assert.equal(op.json.state.cards.every(c => c.color === null && !('role' in c)), true);
+
+  await postHost(app, hc, 'forceTurn', { team: 'green' });
+  await postHost(app, hc, 'giveClue', { word: '绿队行动', number: 2, team: 'green', force: true });
+  const own = app.service.game.cards.find(c => c.role === 'green');
+  const hit = await httpJson(base, '/api/operative/guess', {
+    method: 'POST', cookie: op.cookie, body: { index: own.index }
+  });
+  assert.equal(hit.status, 200, hit.raw);
+  assert.equal(hit.json.state.cards[own.index].color, 'green');
+
+  const assassin = app.service.game.cards.find(c => c.role === 'assassin');
+  const eliminated = await httpJson(base, '/api/operative/guess', {
+    method: 'POST', cookie: op.cookie, body: { index: assassin.index }
+  });
+  assert.equal(eliminated.status, 200, eliminated.raw);
+  assert.equal(eliminated.json.state.phase, 'playing');
+  assert.deepEqual(eliminated.json.state.eliminatedTeams, ['green']);
+  assert.equal(eliminated.json.state.turn, 'red');
+  assert.equal(eliminated.json.state.cards.filter(c => !c.revealed).every(c => c.color === null), true);
+
+  await postHost(app, hc, 'updateSettings', { settings: { teamMode: 'classic' } });
+  const classic = await postHost(app, hc, 'newGame', { mode: 'fresh' });
+  assert.deepEqual(classic.json.state.teams, ['red', 'blue']);
+  assert.equal((await httpJson(base, '/api/captain/state', { cookie: green.cookie })).status, 401);
+  assert.equal((await httpJson(base, '/api/operative/state', { cookie: op.cookie })).status, 401);
 });

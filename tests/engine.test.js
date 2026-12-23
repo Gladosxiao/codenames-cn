@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const engine = require('../src/engine');
+const { simulate } = require('../tools/simulate-triad');
 
 function makeGame(opts = {}) {
   const words = Array.from({ length: 25 }, (_, i) => `词${i + 1}`);
@@ -309,4 +310,90 @@ test('快照回滚只恢复牌局字段，不冲掉后台刚改的设置与密�
   assert.equal(g.clue, null);
   assert.equal(g.turnStage, 'clue');
   assert.equal(g.settings.colorblind, true, '撤销翻牌不应把后改的设置退回');
+});
+
+
+test('三队模式使用 25 词、先手 8 / 其余 7 / 2 平民 / 1 刺客并可种子复现', () => {
+  for (const start of ['red', 'blue', 'green']) {
+    const g = makeGame({ startTeam: start, seed: `triad-${start}`, settings: { teamMode: 'triad' } });
+    const count = role => g.cards.filter(c => c.role === role).length;
+    assert.deepEqual(g.teams, ['red', 'blue', 'green']);
+    assert.equal(g.teamMode, 'triad');
+    assert.equal(g.cards.length, 25);
+    assert.equal(count(start), 8);
+    for (const team of g.teams.filter(team => team !== start)) assert.equal(count(team), 7);
+    assert.equal(count('neutral'), 2);
+    assert.equal(count('assassin'), 1);
+    assert.equal(g.initialCounts[start], 8);
+    const copy = makeGame({ startTeam: start, seed: `triad-${start}`, settings: { teamMode: 'triad' } });
+    assert.deepEqual(g.cards.map(c => [c.word, c.role]), copy.cards.map(c => [c.word, c.role]));
+  }
+});
+
+test('三队回合按红蓝绿循环，刺客只淘汰行动队且其余两队继续', () => {
+  const g = makeGame({ settings: { teamMode: 'triad' }, startTeam: 'red' });
+  assert.equal(engine.otherTeam('red', g.teams), 'blue');
+  assert.equal(engine.otherTeam('blue', g.teams), 'green');
+  assert.equal(engine.otherTeam('green', g.teams), 'red');
+  forceClue(g, '三队线索', 2, 'red');
+  const assassin = g.cards.find(c => c.role === 'assassin');
+  const result = engine.revealCard(g, { index: assassin.index, operativeName: '夜莺' }, 'red');
+  assert.equal(result.outcome, 'assassin-eliminated');
+  assert.equal(g.phase, 'playing');
+  assert.equal(g.winner, null);
+  assert.deepEqual(g.eliminatedTeams, ['red']);
+  assert.equal(g.turn, 'blue');
+  assert.equal(g.lastSignal.kind, 'assassin');
+  assert.equal(g.lastSignal.continuing, true);
+  assert.equal(g.lastSignal.operativeName, '夜莺');
+
+  engine.endTurn(g, { toTeam: 'green' }, 'host');
+  engine.endTurn(g, {}, 'host');
+  assert.equal(g.turn, 'blue', '回合切换跳过已出局的红队');
+
+  engine.unrevealCard(g, assassin.index);
+  assert.deepEqual(g.eliminatedTeams, [], '盖回刺客牌同时恢复队伍资格');
+  assert.equal(g.elimination, null);
+});
+
+test('三队任一队找齐即获胜，公开序列化只暴露已翻颜色', () => {
+  const g = makeGame({ settings: { teamMode: 'triad' }, startTeam: 'green' });
+  for (const card of g.cards.filter(c => c.role === 'green').slice(0, -1)) card.revealed = true;
+  forceClue(g, '绿队终局', 1, 'green');
+  const last = g.cards.find(c => c.role === 'green' && !c.revealed);
+  engine.revealCard(g, { index: last.index }, 'green');
+  assert.equal(g.phase, 'over');
+  assert.equal(g.winner, 'green');
+  assert.equal(g.score.green, 1);
+
+  const hiddenGame = makeGame({ settings: { teamMode: 'triad' }, startTeam: 'green' });
+  const pub = engine.serializeState(hiddenGame, { kind: 'public' });
+  assert.deepEqual(pub.teams, ['red', 'blue', 'green']);
+  assert.equal(pub.cards.every(c => c.color === null && !('role' in c)), true);
+  const cap = engine.serializeState(hiddenGame, { kind: 'captain', team: 'green' });
+  assert.equal(cap.cards.filter(c => c.color !== null).length, 25);
+  assert.equal(cap.viewerTeam, 'green');
+});
+
+test('暂停中代发线索保持计时器冻结，继续后才恢复倒计时', () => {
+  const g = makeGame();
+  engine.setPaused(g, true, 1000);
+  engine.giveClue(g, { word: '暂停代录', number: 2, force: true }, 'host', 1100);
+  assert.equal(g.paused, true);
+  assert.equal(g.timer.running, false);
+  assert.equal(g.timer.endsAt, null);
+  assert.equal(g.resumeTimerOnUnpause, true);
+  engine.setPaused(g, false, 2000);
+  assert.equal(g.timer.running, true);
+  assert.equal(g.timer.endsAt, 2000 + g.timer.remainingMs);
+});
+
+
+test('蒙特卡洛回归：先手补偿方案降低行动位胜率极差且对局均可收敛', () => {
+  const balanced = simulate({ games: 4000, scheme: 'balanced', accuracy: 0.78, seed: 'regression-balanced' });
+  const compensated = simulate({ games: 4000, scheme: 'compensated', accuracy: 0.78, seed: 'regression-compensated' });
+  assert.ok(compensated.maxPositionSpreadPoints < balanced.maxPositionSpreadPoints);
+  assert.equal(compensated.reasons.stalled, 0);
+  assert.equal(compensated.reasons.allFound, 100);
+  assert.ok(compensated.averageTurns > 3 && compensated.averageTurns < 30);
 });

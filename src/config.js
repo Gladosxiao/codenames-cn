@@ -5,13 +5,29 @@ const crypto = require('crypto');
 const { readJsonFile, writeJsonAtomic, randomHex, GameError } = require('./util');
 
 function randomPin(digits = 4, exclude = []) {
-  const min = 10 ** (digits - 1);
-  const max = 10 ** digits - 1;
+  const max = 10 ** digits;
   for (let i = 0; i < 100; i++) {
-    const v = String(crypto.randomInt(min, max + 1));
+    const v = String(crypto.randomInt(0, max)).padStart(digits, '0');
     if (!exclude.includes(v)) return v;
   }
-  return String(min);
+  throw new GameError('无法生成不重复的数字 PIN');
+}
+
+function validateConfig(cfg) {
+  for (const key of ['redPassword', 'bluePassword', 'greenPassword']) {
+    cfg[key] = String(cfg[key] || '');
+    if (!/^\d{4}$/.test(cfg[key])) {
+      throw new GameError(`config.json 中 ${key} 必须是 4 位数字 PIN`);
+    }
+  }
+  if (new Set([cfg.redPassword, cfg.bluePassword, cfg.greenPassword]).size !== 3) {
+    throw new GameError('config.json 中红、蓝、绿队 PIN 必须互不相同');
+  }
+  const hostPassword = String(cfg.hostPassword || '');
+  if (hostPassword.length < 4 || hostPassword.length > 32 || /\s/.test(hostPassword)) {
+    throw new GameError('config.json 中 hostPassword 需为 4～32 位且不含空格');
+  }
+  return cfg;
 }
 
 function normalizeBasePath(bp) {
@@ -52,8 +68,12 @@ function loadConfig(rootDir) {
     cfg.redPassword = randomPin(4);
     dirty = true;
   }
-  if (!cfg.bluePassword || cfg.bluePassword === cfg.redPassword) {
+  if (!cfg.bluePassword) {
     cfg.bluePassword = randomPin(4, [cfg.redPassword]);
+    dirty = true;
+  }
+  if (!cfg.greenPassword) {
+    cfg.greenPassword = randomPin(4, [cfg.redPassword, cfg.bluePassword]);
     dirty = true;
   }
   if (!cfg.hostPassword) {
@@ -80,16 +100,7 @@ function loadConfig(rootDir) {
     throw new GameError(`端口不合法：${cfg.port}（应为 0～65535 整数）`);
   }
   cfg.basePath = normalizeBasePath(cfg.basePath);
-
-  for (const k of ['redPassword', 'bluePassword', 'hostPassword']) {
-    cfg[k] = String(cfg[k]);
-    if (cfg[k].length < 4 || cfg[k].length > 32) {
-      throw new GameError(`config.json 中 ${k} 长度需为 4～32 位`);
-    }
-  }
-  if (cfg.redPassword === cfg.bluePassword) {
-    throw new GameError('config.json 中红队与蓝队密码不能相同');
-  }
+  validateConfig(cfg);
 
   if (dirty || !existing) writeJsonAtomic(file, cfg);
   return { config: cfg, file };
@@ -99,4 +110,4 @@ function saveConfig(config, file) {
   writeJsonAtomic(file, config);
 }
 
-module.exports = { loadConfig, saveConfig, normalizeBasePath, randomPin };
+module.exports = { loadConfig, saveConfig, normalizeBasePath, randomPin, validateConfig };
