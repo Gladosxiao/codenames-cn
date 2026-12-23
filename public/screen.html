@@ -43,6 +43,18 @@
         <div class="tb-count-label">剩余特工词</div>
       </div>
     </section>
+
+    <section class="team-board tb-green hidden" id="greenBoard">
+      <div class="tb-info">
+        <div class="tb-team-name" id="greenTitle">绿队</div>
+        <div class="tb-meta" id="greenMeta"></div>
+        <div class="tb-score" id="greenScore">胜场 0</div>
+      </div>
+      <div class="tb-right">
+        <div class="tb-count" id="greenCount">7</div>
+        <div class="tb-count-label">剩余特工词</div>
+      </div>
+    </section>
   </header>
 
   <div class="key-demo-alert hidden" id="keyDemoAlert">演示模式：底牌颜色公开中（正式游戏请让主持人在控制台关闭）</div>
@@ -58,16 +70,27 @@
 
   <footer class="screen-foot">
     <div class="legend">
-      <span class="legend-item"><i class="legend-swatch" style="background:#f8543a"></i>红队</span>
-      <span class="legend-item"><i class="legend-swatch" style="background:#00a3d8"></i>蓝队</span>
-      <span class="legend-item"><i class="legend-swatch" style="background:#ffd6b0"></i>平民</span>
+      <span class="legend-item"><i class="legend-swatch" style="background:#9c3b34"></i>红队</span>
+      <span class="legend-item"><i class="legend-swatch" style="background:#275f7f"></i>蓝队</span>
+      <span class="legend-item" id="greenLegend"><i class="legend-swatch" style="background:#527438"></i>绿队（三队）</span>
+      <span class="legend-item"><i class="legend-swatch" style="background:#c7b896"></i>平民</span>
       <span class="legend-item"><i class="legend-swatch" style="background:#1f2937;border:1px solid #64748b"></i>刺客</span>
-      <span id="cbLegend" class="hidden">符号：●红 ▲蓝 ■平民 ✕刺客</span>
-      <button type="button" class="sound-pill hidden" id="soundPill">🔊 点击开启音效</button>
+      <span id="cbLegend" class="hidden">符号：●红 ▲蓝 ◆绿 ■平民 ✕刺客</span>
+      <button type="button" class="sound-pill hidden" id="soundPill"><span data-icon="volume"></span>点击开启音效</button>
     </div>
     <div class="recent-ticker" id="recentTicker">实时同步中 · 队员讨论请举手势让队长标记</div>
     <div class="nowrap" id="roundInfo">第 1 局</div>
   </footer>
+
+  <div class="outcome-fx hidden" id="outcomeFx" aria-live="polite" aria-atomic="true">
+    <div class="fx-scan"></div>
+    <div class="fx-particles" id="fxParticles" aria-hidden="true"></div>
+    <div class="fx-panel">
+      <div class="fx-code" id="fxCode">FIELD RESULT</div>
+      <div class="fx-title" id="fxTitle">特工确认</div>
+      <div class="fx-detail" id="fxDetail"></div>
+    </div>
+  </div>
 
   <script src="js/common.js"></script>
   <script src="js/screen.js"></script>

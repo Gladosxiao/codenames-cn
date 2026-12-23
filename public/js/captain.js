@@ -7,6 +7,7 @@
   let state = null;
   let team = null;
   let loginTeam = getInitialTeam();
+  let availableTeams = ['red', 'blue', ...(loginTeam === 'green' ? ['green'] : [])];
   let sse = null;
   let clockOffset = 0;
   let lastRev = -1;
@@ -23,9 +24,9 @@
   function getInitialTeam() {
     try {
       const q = new URLSearchParams(location.search).get('team');
-      if (q === 'red' || q === 'blue') return q;
+      if (q === 'red' || q === 'blue' || q === 'green') return q;
       const saved = localStorage.getItem('cn_last_team');
-      if (saved === 'red' || saved === 'blue') return saved;
+      if (saved === 'red' || saved === 'blue' || saved === 'green') return saved;
     } catch { /* ignore */ }
     return 'red';
   }
@@ -34,9 +35,31 @@
     try { if (navigator.vibrate) navigator.vibrate(pattern); } catch { /* ignore */ }
   }
 
+  function teamName(id) {
+    return id === 'red' ? '红队' : id === 'blue' ? '蓝队' : '绿队';
+  }
+
+  function followingTeam(s) {
+    const teams = s.teams || ['red', 'blue'];
+    const eliminated = new Set(s.eliminatedTeams || []);
+    for (let offset = 1; offset <= teams.length; offset += 1) {
+      const id = teams[(teams.indexOf(s.turn) + offset) % teams.length];
+      if (!eliminated.has(id)) return id;
+    }
+    return s.turn;
+  }
+
+  function teamBadgeClass(id) {
+    return id === 'red' ? 'badge-red' : id === 'blue' ? 'badge-blue' : 'badge-green';
+  }
+
   function updateLoginTeamUI() {
+    if (!availableTeams.includes(loginTeam)) loginTeam = availableTeams[0];
     $('pickRed').classList.toggle('active', loginTeam === 'red');
     $('pickBlue').classList.toggle('active', loginTeam === 'blue');
+    $('pickGreen').classList.toggle('active', loginTeam === 'green');
+    $('pickGreen').classList.toggle('hidden', !availableTeams.includes('green'));
+    document.querySelector('.team-pick').classList.toggle('has-three', availableTeams.length === 3);
   }
 
   function showLoginError(msg) {
@@ -83,6 +106,9 @@
   async function checkServerReachable() {
     try {
       await CN.api('/api/health', { timeoutMs: 5000 });
+      const links = await CN.api('/api/public/links', { timeoutMs: 5000 });
+      availableTeams = links.teams || ['red', 'blue'];
+      updateLoginTeamUI();
       $('loginConnDot').className = 'dot dot-green';
       $('loginConnText').textContent = '本地服务器连接正常';
     } catch {
@@ -111,7 +137,7 @@
         }
       },
       onKicked: () => {
-        showLogin('你的登录已被主持人强制下线，请重新输入密码。');
+        showLogin('你的登录已被主持人强制下线，请重新输入 PIN。');
       }
     });
   }
@@ -141,10 +167,10 @@
     $('loginView').classList.add('hidden');
     $('mainView').classList.remove('hidden');
     $('capBottomBar').classList.remove('hidden');
-    capBody.classList.remove('team-red', 'team-blue');
-    capBody.classList.add(team === 'red' ? 'team-red' : 'team-blue');
-    $('capTeamPill').className = `cap-team-pill ${team === 'red' ? 'ctp-red' : 'ctp-blue'}`;
-    $('capTeamPill').textContent = team === 'red' ? '红队队长' : '蓝队队长';
+    capBody.classList.remove('team-red', 'team-blue', 'team-green');
+    capBody.classList.add(`team-${team}`);
+    $('capTeamPill').className = `cap-team-pill ctp-${team}`;
+    $('capTeamPill').textContent = `${teamName(team)}队长`;
     applyState(s);
     connectSse();
   }
@@ -187,11 +213,13 @@
   function renderHeader(s) {
     const isMyTurn = s.turn === team && s.phase === 'playing';
     const chip = $('turnChip');
-    chip.textContent = s.phase === 'over' ? '本局结束' : isMyTurn ? '我方回合' : `${team === 'red' ? '蓝队' : '红队'}回合`;
+    chip.textContent = s.phase === 'over' ? '本局结束' : isMyTurn ? '我方回合' : `${teamName(s.turn)}回合`;
     chip.classList.toggle('mine', isMyTurn);
     $('capRedLeft').textContent = s.remaining.red;
     $('capBlueLeft').textContent = s.remaining.blue;
-    $('capScoreWins').textContent = `胜场 ${s.score.red}:${s.score.blue} · 第${s.round}局`;
+    $('capGreenWrap').classList.toggle('hidden', !(s.teams || []).includes('green'));
+    if (s.remaining.green !== undefined) $('capGreenLeft').textContent = s.remaining.green;
+    $('capScoreWins').textContent = `胜场 ${(s.teams || ['red', 'blue']).map(id => s.score[id]).join(':')} · 第${s.round}局`;
   }
 
   function updateClueSections(s) {
@@ -210,21 +238,21 @@
     if (s.phase === 'over') {
       $('capOverIcon').innerHTML = CN.icon('trophy');
       const won = s.winner === team;
-      $('capOverTitle').textContent = s.winner === 'red' ? '红队获胜！' : '蓝队获胜！';
-      $('capOverTitle').className = s.winner === 'red' ? 'text-red' : 'text-blue';
+      $('capOverTitle').textContent = `${teamName(s.winner)}获胜！`;
+      $('capOverTitle').className = s.winner === 'red' ? 'text-red' : s.winner === 'blue' ? 'text-blue' : 'text-ok';
       $('capOverReason').textContent = `${won ? '恭喜你们队伍！' : '惜败一局，下局加油！'} ${
-        s.winReason === 'assassin' ? '有人翻到了刺客。' : s.winReason === 'manual' ? '由裁判判定胜负。' : '己方特工已全部找出。'
+        s.winReason === 'assassin' ? '有人翻到了刺客。' : s.winReason === 'manual' ? '由裁判判定胜负。' : s.winReason === 'survival' ? '其他队伍均已退出。' : '己方特工已全部找出。'
       }`;
     }
 
     if (sections.ccForm) {
-      $('formTeamBadge').textContent = team === 'red' ? '红队发线索' : '蓝队发线索';
+      $('formTeamBadge').textContent = `${teamName(team)}发线索`;
     }
 
     if (sections.ccGuess) {
       const c = s.clue || { word: '—', number: 0, unlimited: false };
       $('guessTurnBadge').textContent = isMyTurn ? '我方队员猜测中' : '对方队员猜测中';
-      $('guessTurnBadge').className = `badge ${isMyTurn ? 'badge-green' : (s.turn === 'red' ? 'badge-red' : 'badge-blue')}`;
+      $('guessTurnBadge').className = `badge ${isMyTurn ? 'badge-green' : teamBadgeClass(s.turn)}`;
       $('guessWordText').textContent = `「${c.word}」`;
       $('guessNumText').textContent = c.unlimited ? '∞' : String(c.number);
       if (s.maxGuesses === null) {
@@ -242,13 +270,13 @@
     }
 
     if (sections.ccWaiting) {
-      const t = s.turn === 'red' ? '红队' : '蓝队';
+      const t = teamName(s.turn);
       $('waitingTitle').textContent = `等待${t}队长发线索…`;
     }
 
     $('keyModeLabel').textContent = s.settings.captainSeesAllKey === false ? '（仅本队底牌+已翻牌）' : '（完整底牌 · 双方队长共用密钥）';
     $('tagHintText').textContent = s.settings.allowCaptainTag
-      ? '点卡牌 = 切换本队讨论标记（红队红标、蓝队蓝标），队员在投影上同步可见'
+      ? '点卡牌 = 切换本队讨论标记，队员在投影上同步可见'
       : '主持人已关闭手机讨论标记功能';
   }
 
@@ -274,7 +302,7 @@
   function renderBottomBar(s) {
     const canEnd = s.phase === 'playing' && !s.paused && s.turn === team && s.turnStage === 'guess';
     $('btnEndTurn').disabled = !canEnd || actionBusy;
-    $('btnEndTurn').className = `btn ${s.turn === team && s.turnStage === 'guess' ? (team === 'red' ? 'btn-red' : 'btn-blue') : 'btn-outline'}`;
+    $('btnEndTurn').className = `btn ${s.turn === team && s.turnStage === 'guess' ? `btn-${team}` : 'btn-outline'}`;
     $('btnEndTurn').textContent = canEnd ? '结束本回合' : '结束回合（未在猜测）';
   }
 
@@ -357,7 +385,7 @@
         box.textContent = `✓ 线索检查通过（关联数字：${c.unlimited ? '∞' : c.number}）`;
       }
     } catch (err) {
-      if (err.status === 401) showLogin('登录已失效，请重新输入密码。');
+      if (err.status === 401) showLogin('登录已失效，请重新输入 PIN。');
     }
   }
 
@@ -398,7 +426,7 @@
         CN.toast(res.warnings[0], 'warn', { duration: 4500 });
       }
     } catch (err) {
-      if (err.status === 401) return showLogin('登录已失效，请重新输入密码。');
+      if (err.status === 401) return showLogin('登录已失效，请重新输入 PIN。');
       const msg = err.details && Array.isArray(err.details.errors) && err.details.errors.length > 1
         ? err.details.errors.join('；')
         : err.message;
@@ -431,7 +459,7 @@
       applyState(res.state);
       vibrate(20);
     } catch (err) {
-      if (err.status === 401) return showLogin('登录已失效，请重新输入密码。');
+      if (err.status === 401) return showLogin('登录已失效，请重新输入 PIN。');
       CN.toast(err.message, 'err');
       try {
         const fresh = await CN.api('/api/captain/state');
@@ -507,7 +535,7 @@
       vibrate(60);
       CN.SoundFX.play('flip');
     } catch (err) {
-      if (err.status === 401) return showLogin('登录已失效，请重新输入密码。');
+      if (err.status === 401) return showLogin('登录已失效，请重新输入 PIN。');
       CN.toast(err.message, 'err');
     } finally {
       actionBusy = false;
@@ -522,7 +550,7 @@
     if (!state || actionBusy) return;
     const ok = await CN.confirmDialog({
       title: '结束本回合？',
-      body: `确定让${team === 'red' ? '蓝队' : '红队'}行动吗？未猜完的词留到之后。`,
+      body: `确定让${teamName(followingTeam(state))}行动吗？未猜完的词留到之后。`,
       okText: '结束回合，换人'
     });
     if (!ok) return;
@@ -531,7 +559,7 @@
       const res = await CN.api('/api/captain/endTurn', { method: 'POST', body: {} });
       applyState(res.state);
     } catch (err) {
-      if (err.status === 401) return showLogin('登录已失效，请重新输入密码。');
+      if (err.status === 401) return showLogin('登录已失效，请重新输入 PIN。');
       CN.toast(err.message, 'err');
     } finally {
       actionBusy = false;
@@ -545,7 +573,7 @@
       vibrate(60);
       CN.toast('已通知电脑控制台主持人！', 'ok');
     } catch (err) {
-      if (err.status === 401) return showLogin('登录已失效，请重新输入密码。');
+      if (err.status === 401) return showLogin('登录已失效，请重新输入 PIN。');
       CN.toast(err.message, 'err');
     }
   });
@@ -590,6 +618,7 @@
       try { localStorage.setItem('cn_cap_sound', chk.checked ? '1' : '0'); } catch { /* ignore */ }
     });
     document.body.appendChild(backdrop);
+    backdrop.querySelector('[data-close]').focus();
   });
 
   $('btnRefresh').addEventListener('click', async () => {
@@ -621,17 +650,22 @@
 
   $('pickRed').addEventListener('click', () => { loginTeam = 'red'; updateLoginTeamUI(); $('capPassword').focus(); });
   $('pickBlue').addEventListener('click', () => { loginTeam = 'blue'; updateLoginTeamUI(); $('capPassword').focus(); });
+  $('pickGreen').addEventListener('click', () => { loginTeam = 'green'; updateLoginTeamUI(); $('capPassword').focus(); });
   $('pwEye').addEventListener('click', () => {
     const inp = $('capPassword');
     inp.type = inp.type === 'password' ? 'text' : 'password';
+  });
+
+  $('capPassword').addEventListener('input', e => {
+    e.target.value = e.target.value.replace(/\D/g, '').slice(0, 4);
   });
 
   $('loginForm').addEventListener('submit', async e => {
     e.preventDefault();
     if (loginBusy) return;
     const password = $('capPassword').value;
-    if (!password) {
-      showLoginError('请输入密码后再解锁');
+    if (!/^\d{4}$/.test(password)) {
+      showLoginError('请输入完整的 4 位数字 PIN');
       $('capPassword').focus();
       return;
     }
@@ -659,6 +693,12 @@
       btn.disabled = false;
       btn.textContent = '解锁队长权限';
     }
+  });
+
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    const sheets = document.querySelectorAll('.sheet-backdrop');
+    if (sheets.length) sheets[sheets.length - 1].remove();
   });
 
   // 初始化：若本机已有有效队长 Cookie 直接进入

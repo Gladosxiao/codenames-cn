@@ -21,31 +21,37 @@
         <span class="field-label">1. 选择你带领的队伍</span>
         <div class="team-pick">
           <button type="button" class="team-pick-btn tp-red" id="pickRed">
-            <span style="font-size:22px">🚩</span>
+            <span class="team-pixel-mark">R</span>
             <span class="tp-name text-red">红队队长</span>
             <span class="tp-sub">Spymaster Red</span>
           </button>
           <button type="button" class="team-pick-btn tp-blue" id="pickBlue">
-            <span style="font-size:22px">🚩</span>
+            <span class="team-pixel-mark">B</span>
             <span class="tp-name text-blue">蓝队队长</span>
             <span class="tp-sub">Spymaster Blue</span>
+          </button>
+          <button type="button" class="team-pick-btn tp-green hidden" id="pickGreen">
+            <span class="team-pixel-mark">◆</span>
+            <span class="tp-name text-ok">绿队队长</span>
+            <span class="tp-sub">Spymaster Green</span>
           </button>
         </div>
       </div>
 
       <form id="loginForm" class="field" autocomplete="off">
-        <label class="field-label" for="capPassword">2. 输入队长密码</label>
+        <label class="field-label" for="capPassword">2. 输入队长 PIN</label>
         <div class="pw-wrap">
-          <input type="password" id="capPassword" class="input" placeholder="请输入队长密码" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" maxlength="32">
-          <button type="button" class="pw-eye" id="pwEye" title="显示/隐藏密码">👁</button>
+          <input type="password" id="capPassword" class="input pin-input" placeholder="4 位数字 PIN" autocomplete="off" inputmode="numeric" pattern="[0-9]{4}" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" minlength="4" maxlength="4" aria-describedby="pinHint">
+          <button type="button" class="pw-eye" id="pwEye" title="显示/隐藏密码" aria-label="显示或隐藏 PIN"><span data-icon="eye"></span></button>
         </div>
-        <div id="loginError" class="notice-box notice-danger hidden mt4"></div>
+        <div class="field-hint" id="pinHint">无需扫码，输入主持人提供的 4 位数字 PIN</div>
+        <div id="loginError" class="notice-box notice-danger hidden mt4" role="alert"></div>
         <button type="submit" class="btn btn-primary btn-lg btn-block mt8" id="btnLogin">解锁队长权限</button>
       </form>
 
       <div class="mt16 center small muted">
         <div class="row center" style="justify-content:center;gap:6px;"><span class="dot dot-green" id="loginConnDot"></span><span id="loginConnText">正在连接本地服务器…</span></div>
-        <div class="mt8">密码请查看电脑控制台「密码与联机」或电脑启动黑窗口</div>
+        <div class="mt8">PIN 请查看电脑控制台「密码与联机」或电脑启动窗口</div>
       </div>
     </div>
     <div class="center mt16 small muted">提示：手机可点卡牌给本队打「讨论标记」，队员在投影上能看到，不会误翻牌。</div>
@@ -68,7 +74,7 @@
         </div>
         <div class="cap-h-row small">
           <div class="row" style="gap:6px">
-            <span class="cap-score-pill"><span class="text-red">红 <b id="capRedLeft">9</b></span> : <span class="text-blue"><b id="capBlueLeft">8</b> 蓝</span></span>
+            <span class="cap-score-pill"><span class="text-red">红 <b id="capRedLeft">9</b></span> : <span class="text-blue"><b id="capBlueLeft">8</b> 蓝</span><span id="capGreenWrap" class="hidden"> : <span class="text-ok"><b id="capGreenLeft">7</b> 绿</span></span></span>
             <span class="muted tiny" id="capScoreWins">胜场 0:0</span>
           </div>
           <div class="row" style="gap:6px">
@@ -101,7 +107,7 @@
         <form id="ccForm" class="col hidden" style="gap:10px" autocomplete="off">
           <div class="row between">
             <div>
-              <div style="font-size:17px;font-weight:900" class="text-ok">🎯 轮到你发线索</div>
+              <div style="font-size:17px;font-weight:900" class="text-ok"><span data-icon="tag"></span> 轮到你发线索</div>
               <div class="tiny muted">一个词 + 一个数字，帮队员找出己方词，避开刺客与对方词</div>
             </div>
             <span class="badge badge-green" id="formTeamBadge">本队回合</span>
@@ -144,9 +150,9 @@
         </div>
       </div>
 
-      <div class="row between small mb4">
+      <div class="row between small mb4 key-heading">
         <div class="row" style="gap:6px">
-          <span class="bold">密钥卡</span>
+          <span class="bold nowrap">密钥卡</span>
           <span class="muted tiny" id="keyModeLabel">（完整底牌）</span>
         </div>
         <div class="tiny muted">我方白框高亮 · 灰淡为已翻</div>

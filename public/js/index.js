@@ -13,10 +13,14 @@
       const info = await CN.api('/api/public/links');
       const capUrl = info.captainCommonUrl;
       document.getElementById('lanUrlText').textContent = capUrl;
-      document.getElementById('commonQr').innerHTML = info.qr.common;
       document.getElementById('linkRedCap').href = `${B}/captain?team=red`;
       document.getElementById('linkBlueCap').href = `${B}/captain?team=blue`;
       document.getElementById('linkCap').href = `${B}/captain`;
+      document.getElementById('linkGreenCap').href = `${B}/captain?team=green`;
+      document.getElementById('linkGreenCap').classList.toggle('hidden', !(info.teams || []).includes('green'));
+      document.getElementById('captainEntryButtons').classList.toggle('has-three', (info.teams || []).includes('green'));
+      document.getElementById('captainRoleBadge').textContent = `${(info.teams || ['red', 'blue']).length} 队队长专用`;
+      document.getElementById('linkOperative').href = `${B}/operative`;
       document.getElementById('linkScreen').href = `${B}/screen`;
       document.getElementById('linkConsole').href = `${B}/console`;
 
@@ -29,9 +33,9 @@
         b.textContent = `${l.ip} (${l.name})`;
         b.title = '点击复制该网卡地址';
         b.addEventListener('click', async () => {
-          const ok = await CN.copyText(capUrl);
-          void b;
-          CN.toast(ok ? `已复制队长入口：${capUrl}` : `请手动复制：${capUrl}`, ok ? 'ok' : 'warn');
+          const interfaceCapUrl = `${l.url}/captain`;
+          const ok = await CN.copyText(interfaceCapUrl);
+          CN.toast(ok ? `已复制队长入口：${interfaceCapUrl}` : `请手动复制：${interfaceCapUrl}`, ok ? 'ok' : 'warn');
         });
         allBox.appendChild(b);
       }
@@ -64,27 +68,28 @@
       <div class="mt12 muted small">官方参考：<a href="https://codenames.game/faq" target="_blank" rel="noopener">codenames.game/faq</a></div>`;
     const backdrop = document.createElement('div');
     backdrop.className = 'modal-backdrop';
-    backdrop.innerHTML = `<div class="modal modal-lg"><div class="modal-head"><span>玩法规则速查</span><button class="btn btn-ghost btn-sm" data-close>关闭 ✕</button></div><div class="modal-body"></div><div class="modal-foot"><button class="btn btn-primary" data-close>明白了</button></div></div>`;
+    backdrop.innerHTML = `<div class="modal modal-lg" role="dialog" aria-modal="true"><div class="modal-head"><span>玩法规则速查</span><button class="btn btn-ghost btn-sm" data-close>关闭 ✕</button></div><div class="modal-body"></div><div class="modal-foot"><button class="btn btn-primary" data-close>明白了</button></div></div>`;
     backdrop.querySelector('.modal-body').appendChild(wrap);
     backdrop.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => backdrop.remove()));
     backdrop.addEventListener('click', e => { if (e.target === backdrop) backdrop.remove(); });
     document.body.appendChild(backdrop);
+    backdrop.querySelector('[data-close]').focus();
   });
 
   document.getElementById('btnHelpSetup').addEventListener('click', () => {
     const backdrop = document.createElement('div');
     backdrop.className = 'modal-backdrop';
     backdrop.innerHTML = `
-      <div class="modal modal-lg">
+      <div class="modal modal-lg" role="dialog" aria-modal="true">
         <div class="modal-head"><span>电脑 + 投影仪 + 两台手机配置流程</span><button class="btn btn-ghost btn-sm" data-close>✕</button></div>
         <div class="modal-body">
           <ol style="padding-left:20px;margin:0;line-height:1.8;">
             <li><b>电脑与投影仪设扩展屏：</b>Windows 按 <kbd>Win</kbd>+<kbd>P</kbd> 选择「扩展」（不要选复制）。确认投影已识别为第二块屏。</li>
             <li><b>打开电脑控制台：</b>点击「打开电脑控制台」。这是主持人的主控屏，放在电脑显示器上。</li>
             <li><b>打开投影大屏：</b>点击「打开投影仪大屏」，会新开一个浏览器窗口。按住窗口顶部拖到投影仪屏幕上（或按 <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>→</kbd> 直接把当前窗口移到另一块屏），再按 <kbd>F11</kbd> 全屏。</li>
-            <li><b>两台手机连同一 Wi-Fi：</b>红队队长扫控制台「密码与联机」里的红队二维码（或蓝队扫蓝队码），输入各自密码进入。密码在控制台与服务器启动黑窗口里都能看到。</li>
-            <li><b>正式开始：</b>确认控制台右上角红、蓝队长的在线圆点都变绿。由先手的队长在手机上输入线索并发布，队员看投影讨论，主持人（或开启手机翻牌后的队长）翻牌。</li>
-            <li><b>外网/端口映射访问：</b>如果在路由器做了端口映射，把外部端口映射到电脑的内网端口（默认 8080），并在控制台「显示与规则」中把「公网/映射地址」填成外部可访问地址（如 <code>http://域名:外部端口</code>），二维码就会自动改用该地址生成。此时请务必设置强密码。</li>
+            <li><b>两台手机连同一 Wi-Fi：</b>在手机浏览器输入控制台显示的队长入口地址，选择红队或蓝队，再输入各自的 4 位数字 PIN。PIN 在控制台与服务器启动窗口里都能看到。</li>
+            <li><b>正式开始：</b>确认控制台右上角红、蓝队长的在线圆点都变绿。由先手的队长在手机上输入线索并发布，队员看投影讨论，主持人或已接入的队员上报猜词。</li>
+            <li><b>外网/端口映射访问：</b>如果在路由器做了端口映射，把外部端口映射到电脑的内网端口（默认 8080），并在控制台「规则显示」中填写外部可访问地址（如 <code>http://域名:外部端口</code>）。队长入口与复制链接会自动使用该地址。</li>
           </ol>
         </div>
         <div class="modal-foot"><button class="btn btn-primary" data-close>知道了</button></div>
@@ -92,6 +97,13 @@
     backdrop.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => backdrop.remove()));
     backdrop.addEventListener('click', e => { if (e.target === backdrop) backdrop.remove(); });
     document.body.appendChild(backdrop);
+    backdrop.querySelector('[data-close]').focus();
+  });
+
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    const overlays = document.querySelectorAll('.modal-backdrop');
+    if (overlays.length) overlays[overlays.length - 1].remove();
   });
 
   load();

@@ -3,6 +3,17 @@
 
   const $ = id => document.getElementById(id);
   const B = CN.BASE;
+  const teamName = id => id === 'red' ? '红队' : id === 'blue' ? '蓝队' : '绿队';
+  const badgeFor = id => `badge-${id === 'green' ? 'green' : id}`;
+  const nextTeamName = s => {
+    const teams = s.teams || ['red', 'blue'];
+    const eliminated = new Set(s.eliminatedTeams || []);
+    for (let offset = 1; offset <= teams.length; offset += 1) {
+      const id = teams[(teams.indexOf(s.turn) + offset) % teams.length];
+      if (!eliminated.has(id)) return teamName(id);
+    }
+    return teamName(s.turn);
+  };
 
   let state = null;
   let lastRev = -1;
@@ -13,7 +24,7 @@
   let packs = [];
   let packMixDraft = {};
   let customWords = [];
-  let passwords = { red: '', blue: '', host: '' };
+  let passwords = { red: '', blue: '', green: '', host: '' };
   let links = null;
   let consoleKeyUrl = '';
   let sse = null;
@@ -22,9 +33,10 @@
   let tagTeam = 'red';
   let showPwRed = false;
   let showPwBlue = false;
+  let showPwGreen = false;
   let showPwHost = false;
   let lastProbeAt = 0;
-  let lastQrPublicUrl = null;
+  let lastLinksPublicUrl = null;
 
   const dirty = { banned: false, custom: false, notice: false, publicUrl: false };
 
@@ -34,6 +46,7 @@
       { key: 'allowZeroClue', label: '允许发布 0 线索', sub: '例如「冰箱 0」表示 0 个词相关但仍可猜 1 个' },
       { key: 'captainSeesAllKey', label: '队长可见完整 25 格密钥', sub: '经典规则：两位队长看同一张密钥卡；关闭则只看他本队底牌' },
       { key: 'allowCaptainReveal', label: '允许队长手机端翻牌', sub: '默认关闭由电脑控制台翻牌；开启后队长手机点牌需二次确认' },
+      { key: 'allowOperativeReveal', label: '允许普通队员上报并自动翻牌', sub: '队员只见公开牌面；在本队猜测阶段确认上报后，服务端自动揭晓并同步投影' },
       { key: 'allowCaptainTag', label: '允许队长手机打讨论标记', sub: '开启后队长点卡牌会给本队打红/蓝标签，同步到投影，不翻牌' },
       { key: 'autoAwardScore', label: '分出胜负自动累加胜场', sub: '多局比赛自动记分（可在调试页手动加分或清零）' }
     ],
@@ -153,10 +166,10 @@
     const res = await CN.api('/api/host/bootstrap');
     packs = res.packs || [];
     customWords = res.customWords || [];
-    passwords = res.passwords || { red: '', blue: '', host: '' };
+    passwords = res.passwords || { red: '', blue: '', green: '', host: '' };
     links = res.links;
     consoleKeyUrl = res.consoleKeyUrl || '';
-    lastQrPublicUrl = res.state.settings.publicUrl || '';
+    lastLinksPublicUrl = res.state.settings.publicUrl || '';
 
     $('hostLoginView').classList.add('hidden');
     $('hostApp').classList.remove('hidden');
@@ -263,7 +276,7 @@
       }
       if (res.links) {
         links = res.links;
-        renderQrBoxes();
+        renderCapAccess();
       }
       if (res.consoleKeyUrl) {
         consoleKeyUrl = res.consoleKeyUrl;
@@ -311,8 +324,8 @@
     state = s;
     renderAll(s, justSet);
 
-    if (links && (s.settings.publicUrl || '') !== (lastQrPublicUrl || '')) {
-      lastQrPublicUrl = s.settings.publicUrl || '';
+    if (links && (s.settings.publicUrl || '') !== (lastLinksPublicUrl || '')) {
+      lastLinksPublicUrl = s.settings.publicUrl || '';
       refreshLinks();
     }
 
@@ -323,26 +336,34 @@
       lastSignalSeq = s.lastSignal.seq;
       if (s.lastSignal.kind === 'captainHelp') {
         CN.SoundFX.play('help');
-        CN.toast('📣 有队长在手机端点击了「找裁判」请求协助！（见审计日志）', 'warn', { duration: 5000 });
+        CN.toast('有队长请求主持人协助（见审计日志）', 'warn', { duration: 5000 });
       }
     }
     prevRevealed = nowRev;
   }
 
   function renderHeader(s) {
-    $('hdrRound').textContent = `第 ${s.round} 局 · 胜 ${s.score.red}:${s.score.blue}`;
+    const teams = s.teams || ['red', 'blue'];
+    $('hdrRound').textContent = `第 ${s.round} 局 · 胜 ${teams.map(id => s.score[id] || 0).join(':')}`;
     const ht = $('hdrTurn');
-    ht.textContent = s.phase === 'over' ? `${s.winner === 'red' ? '红队' : '蓝队'}已获胜` : `${s.turn === 'red' ? '红队' : '蓝队'}回合`;
-    ht.className = `badge ${s.turn === 'red' ? 'badge-red' : 'badge-blue'}`;
+    ht.textContent = s.phase === 'over' ? `${teamName(s.winner)}已获胜` : `${teamName(s.turn)}回合`;
+    ht.className = `badge ${badgeFor(s.turn)}`;
     $('hdrStage').textContent = s.phase === 'over' ? '已结算' : s.paused ? '暂停中' : s.turnStage === 'clue' ? '等待线索' : '队员猜测中';
 
     const p = (s.meta && s.meta.captainPresence) || null;
-    const redOn = p ? p.red.online : s.captainOnline.red;
-    const blueOn = p ? p.blue.online : s.captainOnline.blue;
-    const redN = p ? p.red.devices : 0;
-    const blueN = p ? p.blue.devices : 0;
-    $('hdrRedCap').innerHTML = `<span class="dot ${redOn ? 'dot-green' : 'dot-gray'}"></span>红队长${redOn ? (redN ? `在线(${redN}台)` : '在线') : '离线'}`;
-    $('hdrBlueCap').innerHTML = `<span class="dot ${blueOn ? 'dot-green' : 'dot-gray'}"></span>蓝队长${blueOn ? (blueN ? `在线(${blueN}台)` : '在线') : '离线'}`;
+    for (const id of teams) {
+      const presence = p ? p[id] : null;
+      const online = presence ? presence.online : Boolean(s.captainOnline[id]);
+      const devices = presence ? presence.devices : 0;
+      const capId = `hdr${id[0].toUpperCase()}${id.slice(1)}Cap`;
+      $(capId).classList.remove('hidden');
+      $(capId).innerHTML = `<span class="dot ${online ? 'dot-green' : 'dot-gray'}"></span>${teamName(id)}队长${online ? (devices ? `在线(${devices}台)` : '在线') : '离线'}`;
+    }
+    $('hdrGreenCap').classList.toggle('hidden', !teams.includes('green'));
+    document.querySelectorAll('.triad-only').forEach(el => el.classList.toggle('hidden', !teams.includes('green')));
+    $('greenPinPanel').classList.toggle('hidden', !teams.includes('green'));
+    document.querySelector('[data-tt="green"]').classList.toggle('hidden', !teams.includes('green'));
+    if (!teams.includes(tagTeam)) tagTeam = teams[0];
 
     $('btnTogglePause').textContent = s.paused ? '▶ 继续游戏' : '⏸ 暂停游戏';
     $('btnUndo').disabled = !s.undoCount;
@@ -354,6 +375,10 @@
     const qr = $('btnQuickCapReveal');
     qr.textContent = `手机翻牌：${s.settings.allowCaptainReveal ? '开' : '关'}`;
     qr.className = `btn btn-sm ${s.settings.allowCaptainReveal ? 'btn-gold' : 'btn-outline'}`;
+
+    const op = $('btnQuickOpReveal');
+    op.textContent = `队员上报：${s.settings.allowOperativeReveal !== false ? '开' : '关'}`;
+    op.className = `btn btn-sm ${s.settings.allowOperativeReveal !== false ? 'btn-primary' : 'btn-outline'}`;
 
     const tg = $('btnQuickTags');
     tg.textContent = `讨论标签：${s.settings.allowCaptainTag ? '开' : '关'}`;
@@ -373,15 +398,15 @@
     const strip = $('hostClueStrip');
     strip.classList.toggle('is-guess', s.phase === 'playing' && s.turnStage === 'guess' && !s.paused);
     if (s.phase === 'over') {
-      info.innerHTML = `<div class="bold" style="font-size:16px;color:#fbbf24">🏆 ${s.winner === 'red' ? '红队' : '蓝队'}获胜 · ${s.winReason === 'assassin' ? '对手误触刺客' : s.winReason === 'manual' ? '裁判判定' : '找齐全部特工'}</div><div class="tiny muted">所有底牌已在投影亮出；点击「开新一局」开始下一局。</div>`;
+      info.innerHTML = `<div class="bold" style="font-size:16px;color:#fbbf24">◆ ${teamName(s.winner)}获胜 · ${s.winReason === 'assassin' ? '对手误触刺客' : s.winReason === 'manual' ? '裁判判定' : s.winReason === 'survival' ? '最后存续队伍' : '找齐全部特工'}</div><div class="tiny muted">所有底牌已在投影亮出；点击「开新一局」开始下一局。</div>`;
     } else if (s.paused) {
       info.innerHTML = `<div class="bold text-warn">⏸ 游戏暂停中（倒计时已冻结，队员手机操作已锁定）</div>`;
     } else if (s.turnStage === 'guess' && s.clue) {
       const num = s.clue.unlimited ? '∞' : s.clue.number;
       const left = s.maxGuesses === null ? '不限' : Math.max(0, s.maxGuesses - s.guessesMade);
-      info.innerHTML = `<div class="row wrap"><span class="badge ${s.turn === 'red' ? 'badge-red' : 'badge-blue'}">${s.turn === 'red' ? '红队' : '蓝队'}线索</span><span style="font-size:22px;font-weight:900">${CN.escapeHtml(s.clue.word)}</span><span class="badge badge-gold mono" style="font-size:20px;padding:2px 12px">${num}</span><span class="small">可再猜 <b class="text-gold">${left}</b> 次（已猜 ${s.guessesMade}）</span></div>`;
+      info.innerHTML = `<div class="row wrap"><span class="badge ${badgeFor(s.turn)}">${teamName(s.turn)}线索</span><span style="font-size:22px;font-weight:900">${CN.escapeHtml(s.clue.word)}</span><span class="badge badge-gold mono" style="font-size:20px;padding:2px 12px">${num}</span><span class="small">可再猜 <b class="text-gold">${left}</b> 次（已猜 ${s.guessesMade}）</span></div>`;
     } else {
-      info.innerHTML = `<div class="bold">${s.turn === 'red' ? '红队' : '蓝队'}正在想线索…</div><div class="tiny muted">等队长手机发布线索，或用右侧输入框代录到投影。</div>`;
+      info.innerHTML = `<div class="bold">${teamName(s.turn)}正在想线索…</div><div class="tiny muted">等队长手机发布线索，或用右侧输入框代录到投影。</div>`;
     }
   }
 
@@ -502,7 +527,7 @@
       const ps = (s.packStats || []).filter(p => p.target > 0 || p.picked > 0);
       $('diagBox').innerHTML = `
         <div>棋盘健康：<b class="${d.boardHealthy ? 'text-ok' : 'text-danger'}">${d.boardHealthy ? '正常（25 张卡且词不重复）' : '异常'}</b></div>
-        <div>初始底牌：红 ${s.initialCounts.red} / 蓝 ${s.initialCounts.blue} ｜ 当前实际未翻：红 ${unrev.red ?? '-'} / 蓝 ${unrev.blue ?? '-'} / 民 ${unrev.neutral ?? '-'} / 刺 ${unrev.assassin ?? '-'}</div>
+        <div>初始底牌：${(s.teams || ['red', 'blue']).map(id => `${teamName(id)} ${s.initialCounts[id]}`).join(' / ')} ｜ 当前实际未翻：${(s.teams || ['red', 'blue']).map(id => `${teamName(id)} ${unrev[id] ?? '-'}`).join(' / ')} / 民 ${unrev.neutral ?? '-'} / 刺 ${unrev.assassin ?? '-'}</div>
         ${d.countMismatch ? '<div class="text-warn">⚠ 你修改过未翻底牌的总数配比，投影「剩余特工」仍按开局初始数减已翻扣减显示（不影响胜负逻辑）。</div>' : ''}
         <div class="tiny muted">本局随机种子 Seed：<code class="mono" style="color:#5eead4;user-select:all">${CN.escapeHtml(s.keySeed || '')}</code></div>
         ${ps.length ? `<details class="tiny muted mt4"><summary style="cursor:pointer">查看本局各词包抽词分布</summary>${ps.map(p => `<div>${CN.escapeHtml(p.name)}：计划 ${p.target} / 抽中 ${p.picked}</div>`).join('')}</details>` : ''}`;
@@ -513,12 +538,12 @@
     const p = (s.meta && s.meta.captainPresence) || null;
     if (!p) return;
     const box = $('presenceBoxes');
-    box.innerHTML = ['red', 'blue'].map(t => {
+    box.innerHTML = (s.teams || ['red', 'blue']).map(t => {
       const r = p[t];
-      const cls = t === 'red' ? 'text-red' : 'text-blue';
+      const cls = t === 'red' ? 'text-red' : t === 'blue' ? 'text-blue' : 'text-ok';
       const onlineBadge = r.online ? '<span class="badge badge-green">在线</span>' : '<span class="badge badge-dark">未连接</span>';
       return `<div class="pack-item" style="margin-bottom:0">
-        <div class="row between"><span class="bold ${cls}">${t === 'red' ? '红队队长' : '蓝队队长'} ${onlineBadge}</span><span class="tiny muted">连接设备 ${r.devices} 台 / 登录会话 ${r.sessions} 个</span></div>
+        <div class="row between"><span class="bold ${cls}">${teamName(t)}队长 ${onlineBadge}</span><span class="tiny muted">队长 ${r.devices} 台 / 队员 ${r.operatives || 0} 台 / 会话 ${r.sessions} 个</span></div>
         <div class="tiny muted mt4">来源 IP：${r.ips && r.ips.length ? r.ips.map(CN.escapeHtml).join(', ') : '（暂无活跃页面）'}</div>
         <div class="tiny muted">最近活跃：${r.lastSeenAgoSec !== null ? `${r.lastSeenAgoSec} 秒前` : '从未登录'}</div>
       </div>`;
@@ -532,7 +557,8 @@
     }
     const serverIps = (links && links.lanUrls ? links.lanUrls.map(x => x.ip) : []);
     const warnings = [];
-    for (const [t, label] of [['red', '红队'], ['blue', '蓝队']]) {
+    for (const t of s.teams || ['red', 'blue']) {
+      const label = teamName(t);
       for (const ip of (p[t].ips || [])) {
         if (!/^(192\.168\.|10\.|172\.)/.test(ip)) continue;
         const same = serverIps.some(sip => sameSubnet(ip, sip));
@@ -541,7 +567,7 @@
     }
     if (warnings.length) {
       diag.innerHTML = `<div class="notice-box notice-warn">${warnings.join('<br>')}<br>请确认手机连的是和电脑同一个 Wi-Fi（不是手机热点/邻居 Wi-Fi/访客网络），且路由器未开启 AP 隔离。</div>`;
-    } else if (p.red.devices + p.blue.devices > 0) {
+    } else if ((s.teams || ['red', 'blue']).some(t => p[t].devices > 0)) {
       diag.innerHTML = `<div class="notice-box notice-ok">已检测到队长手机实时连接，局域网通道正常。</div>`;
     } else {
       diag.innerHTML = '';
@@ -574,6 +600,8 @@
         el.value = String(val);
       }
     });
+    document.querySelectorAll('#teamModeSeg [data-team-mode]').forEach(b => b.classList.toggle('active', b.dataset.teamMode === (state.settings.teamMode || 'classic')));
+    document.querySelector('#startTeamSeg [data-st="green"]').classList.toggle('hidden', state.settings.teamMode !== 'triad');
     document.querySelectorAll('#startTeamSeg [data-st]').forEach(b => b.classList.toggle('active', b.dataset.st === state.settings.startTeamMode));
     document.querySelectorAll('#themeSeg [data-theme]').forEach(b => b.classList.toggle('active', b.dataset.theme === state.settings.screenTheme));
     document.querySelectorAll('#fontSeg [data-fs]').forEach(b => b.classList.toggle('active', Number(b.dataset.fs) === Number(state.settings.fontScale)));
@@ -606,15 +634,14 @@
   function syncPasswordBoxes() {
     $('pwTextRed').textContent = showPwRed ? passwords.red : '••••';
     $('pwTextBlue').textContent = showPwBlue ? passwords.blue : '••••';
+    $('pwTextGreen').textContent = showPwGreen ? passwords.green : '••••';
     $('pwTextHost').textContent = showPwHost ? (passwords.host || '••••••') : '••••••';
     $('consoleKeyUrlInput').value = consoleKeyUrl;
   }
 
-  function renderQrBoxes() {
+  function renderCapAccess() {
     if (!links) return;
-    $('qrRedBox').innerHTML = links.qr.red;
-    $('qrBlueBox').innerHTML = links.qr.blue;
-    $('qrCommonUrl').textContent = `通用入口：${links.captainCommonUrl}`;
+    $('capAccessUrl').textContent = links.captainCommonUrl;
   }
 
   function renderLanList() {
@@ -644,7 +671,7 @@
   }
 
   function renderStaticLinkPanels() {
-    renderQrBoxes();
+    renderCapAccess();
     renderLanList();
   }
 
@@ -733,7 +760,7 @@
     if (state.turnStage === 'clue' && state.phase === 'playing') {
       const ok = await CN.confirmDialog({
         title: '还没发线索就结束回合？',
-        body: `当前尚未发布线索，确定直接跳过，让${state.turn === 'red' ? '蓝队' : '红队'}开始吗？（适合卡壳跳过）`,
+        body: `当前尚未发布线索，确定直接跳过，让${nextTeamName(state)}开始吗？（适合卡壳跳过）`,
         okText: '直接换人'
       });
       if (!ok) return;
@@ -771,7 +798,7 @@
     const res = await doAction('newGame', { mode, seed });
     if (res) {
       CN.SoundFX.play('newGame');
-      CN.toast(`新一局已开始：${res.turn === 'red' ? '红队' : '蓝队'}先手`, 'ok', {
+      CN.toast(`新一局已开始：${teamName(res.turn)}先手`, 'ok', {
         duration: 5000,
         actionText: '撤销',
         onAction: () => doActionQuiet('undo')
@@ -789,6 +816,10 @@
   });
   document.querySelectorAll('[data-ng]').forEach(b => b.addEventListener('click', () => requestNewGame(b.dataset.ng)));
 
+  document.querySelectorAll('#teamModeSeg [data-team-mode]').forEach(b => b.addEventListener('click', () => {
+    updateSetting('teamMode', b.dataset.teamMode);
+    CN.toast(`${b.dataset.teamMode === 'triad' ? '三队对抗' : '两队经典'}将在下一次开新局时生效`, 'info');
+  }));
   document.querySelectorAll('#startTeamSeg [data-st]').forEach(b => b.addEventListener('click', () => {
     updateSetting('startTeamMode', b.dataset.st);
   }));
@@ -796,6 +827,7 @@
   document.querySelectorAll('#fontSeg [data-fs]').forEach(b => b.addEventListener('click', () => updateSetting('fontScale', Number(b.dataset.fs))));
 
   $('btnQuickCapReveal').addEventListener('click', () => state && updateSetting('allowCaptainReveal', !state.settings.allowCaptainReveal));
+  $('btnQuickOpReveal').addEventListener('click', () => state && updateSetting('allowOperativeReveal', state.settings.allowOperativeReveal === false));
   $('btnQuickTags').addEventListener('click', () => state && updateSetting('allowCaptainTag', !state.settings.allowCaptainTag));
   $('btnQuickCb').addEventListener('click', () => state && updateSetting('colorblind', !state.settings.colorblind));
   $('btnQuickDemo').addEventListener('click', async () => {
@@ -909,29 +941,29 @@
     if (res) {
       dirty.publicUrl = false;
       $('setPublicUrl').value = res.state.settings.publicUrl || '';
-      lastQrPublicUrl = $('setPublicUrl').value;
+      lastLinksPublicUrl = $('setPublicUrl').value;
       await refreshLinks();
-      CN.toast('公网/映射地址已保存，二维码已重新生成', 'ok');
+      CN.toast('公网/映射地址已保存，分享地址已更新', 'ok');
     }
   });
 
   // 密码与联机
   $('btnEyeRed').addEventListener('click', () => { showPwRed = !showPwRed; syncPasswordBoxes(); });
   $('btnEyeBlue').addEventListener('click', () => { showPwBlue = !showPwBlue; syncPasswordBoxes(); });
-  $('btnCopyPwRed').addEventListener('click', async () => {
-    const ok = await CN.copyText(passwords.red);
-    CN.toast(ok ? '红队密码已复制' : `红队密码：${passwords.red}`, ok ? 'ok' : 'info');
-  });
-  $('btnCopyPwBlue').addEventListener('click', async () => {
-    const ok = await CN.copyText(passwords.blue);
-    CN.toast(ok ? '蓝队密码已复制' : `蓝队密码：${passwords.blue}`, ok ? 'ok' : 'info');
-  });
+  $('btnEyeGreen').addEventListener('click', () => { showPwGreen = !showPwGreen; syncPasswordBoxes(); });
+  for (const target of ['red', 'blue', 'green']) {
+    const id = target[0].toUpperCase() + target.slice(1);
+    $(`btnCopyPw${id}`).addEventListener('click', async () => {
+      const ok = await CN.copyText(passwords[target]);
+      CN.toast(ok ? `${teamName(target)} PIN 已复制` : `${teamName(target)} PIN：${passwords[target]}`, ok ? 'ok' : 'info');
+    });
+  }
 
   async function changeTeamPassword(target) {
-    const inputId = target === 'red' ? 'newPwRed' : 'newPwBlue';
+    const inputId = `newPw${target[0].toUpperCase()}${target.slice(1)}`;
     const password = $(inputId).value.trim();
-    if (password.length < 4) {
-      CN.toast('新密码至少 4 位', 'warn');
+    if (!/^\d{4}$/.test(password)) {
+      CN.toast('队长 PIN 必须恰好是 4 位数字', 'warn');
       return;
     }
     const res = await doAction('changePassword', { target, password, revoke: $('pwRevokeChk').checked });
@@ -939,12 +971,15 @@
       $(inputId).value = '';
       showPwRed = target === 'red';
       showPwBlue = target === 'blue';
+      showPwGreen = target === 'green';
       syncPasswordBoxes();
-      CN.toast(`${target === 'red' ? '红队' : '蓝队'}密码已修改` + (res.revoked ? `，${res.revoked} 个旧会话已下线` : ''), 'ok');
+      CN.toast(`${teamName(target)} PIN 已修改` + (res.revoked ? `，${res.revoked} 个旧会话已下线` : ''), 'ok');
     }
   }
-  $('btnChangePwRed').addEventListener('click', () => changeTeamPassword('red'));
-  $('btnChangePwBlue').addEventListener('click', () => changeTeamPassword('blue'));
+  for (const target of ['red', 'blue', 'green']) {
+    const id = target[0].toUpperCase() + target.slice(1);
+    $(`btnChangePw${id}`).addEventListener('click', () => changeTeamPassword(target));
+  }
 
   $('btnKickAllCaps').addEventListener('click', async () => {
     const ok = await CN.confirmDialog({ title: '强制所有队长下线？', body: '两台手机都会退回密码输入页，需要重新输入密码才能看底牌。当前牌局不受影响。', okText: '全部下线', danger: true });
@@ -958,57 +993,46 @@
     await CN.copyText(links.captainCommonUrl);
     CN.toast('队长通用入口链接已复制', 'ok');
   });
-  $('btnRefreshQr').addEventListener('click', async () => {
+  $('btnRefreshLinks').addEventListener('click', async () => {
     await refreshLinks();
-    CN.toast('二维码已刷新', 'ok');
+    CN.toast('访问地址已刷新', 'ok');
   });
 
-  // 邀请扫码弹窗
+  // 队长 PIN 接入手卡
   $('btnInviteModal').addEventListener('click', () => {
     if (!links) return;
     const backdrop = document.createElement('div');
     backdrop.className = 'modal-backdrop';
     backdrop.innerHTML = `
-      <div class="modal modal-lg" style="max-width:760px">
-        <div class="modal-head"><span>两位队长扫码登录（手机与电脑连同一 Wi-Fi）</span><button type="button" class="btn btn-ghost btn-sm" data-close>✕</button></div>
+      <div class="modal modal-lg access-modal">
+        <div class="modal-head"><span>队长 PIN 接入简报</span><button type="button" class="btn btn-ghost btn-sm" data-close aria-label="关闭">✕</button></div>
         <div class="modal-body">
-          <div class="form-grid-2">
-            <div class="center panel" style="box-shadow:none;background:rgba(248,84,58,.08)">
-              <div class="bold text-red" style="font-size:18px;margin-bottom:8px">🚩 红队队长扫这里</div>
-              <div class="qr-box" id="invQrRed" style="width:210px;height:210px"></div>
-              <div class="mono small mt8" style="word-break:break-all">${CN.escapeHtml(links.redCaptainUrl)}</div>
-              <div class="pw-big mt8" id="invPwRed" style="font-size:22px" data-pw="red"></div>
-            </div>
-            <div class="center panel" style="box-shadow:none;background:rgba(0,163,216,.08)">
-              <div class="bold text-blue" style="font-size:18px;margin-bottom:8px">🚩 蓝队队长扫这里</div>
-              <div class="qr-box" id="invQrBlue" style="width:210px;height:210px"></div>
-              <div class="mono small mt8" style="word-break:break-all">${CN.escapeHtml(links.blueCaptainUrl)}</div>
-              <div class="pw-big mt8" id="invPwBlue" style="font-size:22px" data-pw="blue"></div>
-            </div>
+          <div class="notice-box notice-info">手机与电脑连接同一 Wi-Fi，在浏览器输入以下地址。无需扫码。</div>
+          <div class="access-url mono bold mt12">${CN.escapeHtml(links.captainCommonUrl)}</div>
+          <div class="form-grid-2 mt12 ${(state.teams || []).includes('green') ? 'has-three' : ''}">
+            <div class="center panel"><div class="bold text-red">红队队长 PIN</div><div class="pw-big mt8" data-pin="red">••••</div></div>
+            <div class="center panel"><div class="bold text-blue">蓝队队长 PIN</div><div class="pw-big mt8" data-pin="blue">••••</div></div>
+            ${(state.teams || []).includes('green') ? '<div class="center panel"><div class="bold text-ok">绿队队长 PIN</div><div class="pw-big mt8" data-pin="green">••••</div></div>' : ''}
           </div>
-          <label class="switch-row mt8">
-            <input type="checkbox" id="invShowPwChk" checked>
-            <span class="switch-track"></span>
-            <span class="switch-text">在下方显示密码（<b>如果要投到投影仪给大家一起扫，建议取消勾选，口头告诉两位队长密码</b>）</span>
-          </label>
+          <label class="switch-row mt8"><input type="checkbox" id="invShowPwChk"><span class="switch-track"></span><span class="switch-text">显示两队 PIN（投屏分享前请保持隐藏）</span></label>
         </div>
-        <div class="modal-foot">
-          <button type="button" class="btn btn-outline" id="btnOpenScreenFromInv">另开投影大屏窗口</button>
-          <button type="button" class="btn btn-primary" data-close>完成</button>
-        </div>
+        <div class="modal-foot"><button type="button" class="btn btn-outline" id="btnCopyInvUrl">复制入口地址</button><button type="button" class="btn btn-primary" data-close>完成</button></div>
       </div>`;
-    backdrop.querySelector('#invQrRed').innerHTML = links.qr.red;
-    backdrop.querySelector('#invQrBlue').innerHTML = links.qr.blue;
     const syncPw = show => {
-      backdrop.querySelector('#invPwRed').textContent = `红队密码：${show ? passwords.red : '••••'}`;
-      backdrop.querySelector('#invPwBlue').textContent = `蓝队密码：${show ? passwords.blue : '••••'}`;
+      backdrop.querySelector('[data-pin="red"]').textContent = show ? passwords.red : '••••';
+      backdrop.querySelector('[data-pin="blue"]').textContent = show ? passwords.blue : '••••';
+      const green = backdrop.querySelector('[data-pin="green"]');
+      if (green) green.textContent = show ? passwords.green : '••••';
     };
-    syncPw(true);
+    const close = () => { document.removeEventListener('keydown', onKey); backdrop.remove(); };
+    const onKey = e => { if (e.key === 'Escape') close(); };
     backdrop.querySelector('#invShowPwChk').addEventListener('change', e => syncPw(e.target.checked));
-    backdrop.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => backdrop.remove()));
-    backdrop.querySelector('#btnOpenScreenFromInv').addEventListener('click', () => window.open(`${B}/screen`, '_blank'));
-    backdrop.addEventListener('click', e => { if (e.target === backdrop) backdrop.remove(); });
+    backdrop.querySelector('#btnCopyInvUrl').addEventListener('click', () => CN.copyText(links.captainCommonUrl));
+    backdrop.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', close));
+    backdrop.addEventListener('click', e => { if (e.target === backdrop) close(); });
+    document.addEventListener('keydown', onKey);
     document.body.appendChild(backdrop);
+    backdrop.querySelector('[data-close]').focus();
   });
 
   // 调试动作
@@ -1021,10 +1045,14 @@
   $('btnForceBlueWin').addEventListener('click', async () => {
     if (await CN.confirmDialog({ title: '判定蓝队获胜？', body: '投影将立即亮出全部底牌并宣布蓝队胜利，蓝队胜场 +1。', okText: '判蓝队胜' })) doAction('forceOutcome', { winner: 'blue' });
   });
+  $('btnForceGreenWin').addEventListener('click', async () => {
+    if (await CN.confirmDialog({ title: '判定绿队获胜？', body: '投影将立即亮出全部底牌并宣布绿队胜利，绿队胜场 +1。', okText: '判绿队胜' })) doAction('forceOutcome', { winner: 'green' });
+  });
   $('btnCancelOutcome').addEventListener('click', () => doAction('forceOutcome', { winner: null }));
 
   $('btnAddScoreRed').addEventListener('click', () => doAction('addScore', { team: 'red' }));
   $('btnAddScoreBlue').addEventListener('click', () => doAction('addScore', { team: 'blue' }));
+  $('btnAddScoreGreen').addEventListener('click', () => doAction('addScore', { team: 'green' }));
   $('btnResetScore').addEventListener('click', async () => {
     if (await CN.confirmDialog({ title: '清零胜场比分？', body: '两队的历史胜场都会归零。', okText: '清零' })) doAction('resetScore');
   });

@@ -12,21 +12,22 @@
     <div class="portal-hero">
       <div class="badge badge-green mb8" id="serverStatus"><span class="dot dot-amber"></span>正在检测本地服务…</div>
       <div class="portal-logo"><span class="logo-b">行动</span><span class="logo-r">代号</span><span style="font-size:20px;font-weight:700;color:#94a3b8;letter-spacing:3px;">CODENAMES</span></div>
-      <div class="portal-sub">局域网实时同步 · 电脑控制台翻牌 · 投影仪大屏展示 · 手机队长密码解锁</div>
+      <div class="portal-sub">局域网实时同步 · 两队 / 三队对抗 · 队长 PIN 解锁 · 队员直接上报 · 投影自动揭晓</div>
     </div>
 
     <div class="portal-grid">
       <section class="role-card">
         <div class="row between">
-          <div class="role-icon ri-blue">📱</div>
-          <span class="badge badge-blue">两位队长专用</span>
+          <div class="role-icon ri-blue" data-icon="phone"></div>
+          <span class="badge badge-blue" id="captainRoleBadge">队长专用</span>
         </div>
         <div class="role-title">手机队长入口</div>
-        <div class="role-desc">两位队长分别用手机扫码或访问链接，选择自己的队伍并输入对应密码，解锁完整密钥卡与发线索权限。队员无需进此页面。</div>
+        <div class="role-desc" id="captainRoleDesc">队长用手机访问队长入口，选择队伍并输入各自的 4 位数字 PIN，解锁完整密钥卡与发线索权限。普通队员请使用行动频道。</div>
         <div class="col">
-          <div class="form-grid-2">
+          <div class="form-grid-2" id="captainEntryButtons">
             <a class="btn btn-red btn-block" id="linkRedCap" href="captain?team=red">红队队长</a>
             <a class="btn btn-blue btn-block" id="linkBlueCap" href="captain?team=blue">蓝队队长</a>
+            <a class="btn btn-green btn-block hidden" id="linkGreenCap" href="captain?team=green">绿队队长</a>
           </div>
           <a class="btn btn-outline btn-block" id="linkCap" href="captain">打开队长选择页</a>
         </div>
@@ -34,7 +35,17 @@
 
       <section class="role-card">
         <div class="row between">
-          <div class="role-icon ri-gold">📺</div>
+          <div class="role-icon ri-green" data-icon="users"></div>
+          <span class="badge badge-green">普通队员 · 无需 PIN</span>
+        </div>
+        <div class="role-title">队员行动频道</div>
+        <div class="role-desc">队员选择队伍、填写行动代号后，直接上报讨论出的词。服务端自动翻牌并同步投影，无需主持人在后台代点。</div>
+        <a class="btn btn-primary btn-lg btn-block" id="linkOperative" href="operative">接入队员频道</a>
+      </section>
+
+      <section class="role-card">
+        <div class="row between">
+          <div class="role-icon ri-gold" data-icon="tv"></div>
           <span class="badge badge-gold">投影扩展屏</span>
         </div>
         <div class="role-title">投影仪大屏视图</div>
@@ -47,7 +58,7 @@
 
       <section class="role-card">
         <div class="row between">
-          <div class="role-icon ri-red">🖥️</div>
+          <div class="role-icon ri-red" data-icon="monitor"></div>
           <span class="badge badge-danger">主持人裁判</span>
         </div>
         <div class="role-title">电脑控制台</div>
@@ -64,14 +75,13 @@
 
     <div class="panel portal-foot">
       <div>
-        <div class="panel-title" style="margin-bottom:6px;">局域网队长扫码入口（二维码不含密码，可放心给两位队长扫）</div>
+        <div class="panel-title" style="margin-bottom:6px;">队长手动接入 · 无需扫码</div>
         <div class="mono bold" id="lanUrlText" style="font-size:18px;color:#5eead4;word-break:break-all;">正在获取本机局域网地址…</div>
-        <div class="muted small mt8" id="lanUrlHint">请确保手机与这台电脑连接同一个 Wi-Fi；若使用路由器端口映射或内网穿透，请在控制台的「密码与联机」里配置公网地址。</div>
+        <div class="muted small mt8" id="lanUrlHint">手机与电脑连接同一个 Wi-Fi，在浏览器输入上方地址，再选择队伍并输入 4 位数字 PIN。若使用端口映射，请在控制台配置外部地址。</div>
         <div class="row wrap mt12" id="allLanLinks"></div>
       </div>
-      <div class="col center">
-        <div class="qr-box" id="commonQr"></div>
-        <div class="tiny muted">通用队长入口</div>
+      <div class="pin-protocol" aria-label="接入步骤">
+        <span>01 输入地址</span><span>02 选择队伍</span><span>03 输入 PIN</span>
       </div>
     </div>
   </div>

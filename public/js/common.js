@@ -3,11 +3,12 @@
 
   const rawBase = window.__BASE_PATH__ || '';
   const BASE = rawBase && rawBase !== '/' ? rawBase.replace(/\/+$/, '') : '';
-  const cbSymbols = { red: '●', blue: '▲', neutral: '■', assassin: '✕' };
+  const cbSymbols = { red: '●', blue: '▲', green: '◆', neutral: '■', assassin: '✕' };
 
   const ROLE_META = {
     red: { label: '红队特工', short: '红队', keyShort: '红', color: '#ff6b52', cb: cbSymbols.red, icon: 'user' },
     blue: { label: '蓝队特工', short: '蓝队', keyShort: '蓝', color: '#3dd1ee', cb: cbSymbols.blue, icon: 'user' },
+    green: { label: '绿队特工', short: '绿队', keyShort: '绿', color: '#b7f34a', cb: cbSymbols.green, icon: 'user' },
     neutral: { label: '平民路人', short: '平民', keyShort: '民', color: '#d99b52', cb: cbSymbols.neutral, icon: 'users' },
     assassin: { label: '刺客', short: '刺客', keyShort: '刺', color: '#ef4444', cb: cbSymbols.assassin, icon: 'skull' }
   };
@@ -144,6 +145,7 @@
     let ctx = null;
     let unlocked = false;
     const listeners = new Set();
+    const playListeners = new Set();
 
     function ensureCtx() {
       if (!ctx) {
@@ -205,6 +207,7 @@
     }
 
     function play(name) {
+      playListeners.forEach(listener => { try { listener(name); } catch { /* ignore */ } });
       const c = ensureCtx();
       if (!c) return;
       if (c.state === 'suspended') c.resume().catch(() => {});
@@ -214,14 +217,19 @@
           tone({ freq: 420, endFreq: 720, type: 'triangle', dur: 0.1, gain: 0.08, delay: 0.04 });
           break;
         case 'correct':
-          tone({ freq: 587, type: 'triangle', dur: 0.12, gain: 0.11, delay: 0.1 });
+          noise({ dur: 0.055, gain: 0.1, filterFreq: 3200, delay: 0.04 });
+          [523.25, 659.25, 1046.5].forEach((f, i) => tone({ freq: f, type: 'square', dur: 0.11, gain: 0.075, delay: 0.05 + i * 0.065 }));
+          tone({ freq: 261.6, type: 'triangle', dur: 0.32, gain: 0.11, delay: 0.06 });
           break;
         case 'neutral':
-          tone({ freq: 190, endFreq: 120, type: 'triangle', dur: 0.25, gain: 0.14, delay: 0.1 });
+          noise({ dur: 0.16, gain: 0.17, filterFreq: 480, delay: 0.04 });
+          tone({ freq: 174.6, endFreq: 82, type: 'square', dur: 0.28, gain: 0.1, delay: 0.05 });
+          tone({ freq: 116.5, type: 'triangle', dur: 0.34, gain: 0.12, delay: 0.11 });
           break;
         case 'wrong':
-          tone({ freq: 300, endFreq: 200, type: 'sawtooth', dur: 0.22, gain: 0.07, delay: 0.1 });
-          tone({ freq: 220, endFreq: 150, type: 'sawtooth', dur: 0.28, gain: 0.07, delay: 0.26 });
+          noise({ dur: 0.14, gain: 0.16, filterFreq: 900, delay: 0.04 });
+          [392, 311, 233].forEach((f, i) => tone({ freq: f, endFreq: f * 0.72, type: 'sawtooth', dur: 0.2, gain: 0.075, delay: 0.04 + i * 0.12 }));
+          tone({ freq: 92, type: 'square', dur: 0.38, gain: 0.08, delay: 0.18 });
           break;
         case 'clue':
           tone({ freq: 659.25, type: 'sine', dur: 0.22, gain: 0.14 });
@@ -242,6 +250,7 @@
           tone({ freq: 160, endFreq: 48, type: 'sawtooth', dur: 1.1, gain: 0.14 });
           tone({ freq: 130.8, endFreq: 49, type: 'sawtooth', dur: 1.2, gain: 0.1, delay: 0.05 });
           tone({ freq: 196, endFreq: 55, type: 'triangle', dur: 1.2, gain: 0.12, delay: 0.05 });
+          [0, 0.18, 0.36].forEach(d => tone({ freq: 740, endFreq: 420, type: 'square', dur: 0.12, gain: 0.07, delay: d }));
           break;
         case 'timeout':
           [0, 0.24, 0.48].forEach(d => tone({ freq: 880, type: 'square', dur: 0.14, gain: 0.06, delay: d }));
@@ -271,9 +280,8 @@
           break;
         case 'reveal':
           play('flip');
-          if (sig.color === 'red' || sig.color === 'blue') play('correct');
+          if (sig.color === sig.team) play('correct');
           else if (sig.color === 'neutral') play('neutral');
-          else if (sig.color === 'assassin') play('assassin');
           else play('wrong');
           if (sig.turnEnded) {
             setTimeout(() => { try { play('turn'); } catch {} }, 520);
@@ -284,7 +292,7 @@
           break;
         case 'assassin':
           play('assassin');
-          setTimeout(() => { try { play('win'); } catch {} }, 900);
+          if (!sig.continuing) setTimeout(() => { try { play('win'); } catch {} }, 900);
           break;
         case 'turn':
           play('turn');
@@ -311,6 +319,7 @@
       play,
       playSignal,
       isUnlocked: () => unlocked && ctx && ctx.state === 'running',
+      onPlay: fn => { playListeners.add(fn); return () => playListeners.delete(fn); },
       onUnlockChange: fn => { listeners.add(fn); return () => listeners.delete(fn); }
     };
   })();
@@ -452,6 +461,12 @@
         tb.textContent = '蓝队';
         tagsWrap.appendChild(tb);
       }
+      if (card.tags.includes('green')) {
+        const tg = document.createElement('span');
+        tg.className = 'tag-pill tag-green';
+        tg.textContent = '绿队';
+        tagsWrap.appendChild(tg);
+      }
       el.appendChild(tagsWrap);
     }
 
@@ -477,9 +492,17 @@
 
     if (onClick) {
       el.style.cursor = 'pointer';
+      el.tabIndex = 0;
       el.addEventListener('click', () => onClick(card, el));
+      el.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onClick(card, el);
+        }
+      });
     } else {
       el.removeAttribute('role');
+      el.tabIndex = -1;
     }
     return el;
   }
@@ -646,6 +669,13 @@
     }
   }
 
+  function hydrateIcons(root = document) {
+    root.querySelectorAll('[data-icon]').forEach(el => {
+      el.innerHTML = icon(el.dataset.icon);
+      el.classList.add('icon-slot');
+    });
+  }
+
   window.CN = {
     BASE,
     ROLE_META,
@@ -662,6 +692,8 @@
     toast,
     confirmDialog,
     toggleFullscreen,
-    copyText
+    copyText,
+    hydrateIcons
   };
+  hydrateIcons();
 })();

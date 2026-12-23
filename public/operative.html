@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1110">
+  <title>队员行动频道 · 行动代号</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%230b1110' d='M0 0h32v32H0z'/%3E%3Cpath fill='%23b7f34a' d='M4 4h24v4H4zm0 20h24v4H4zm4-12h16v8H8z'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body class="operative-page" id="operativeBody">
+  <div id="opJoinView" class="login-shell operative-login">
+    <div class="login-card" id="opJoinCard">
+      <div class="terminal-kicker">FIELD LINK // 队员行动频道</div>
+      <div class="login-logo"><span>机密</span><span class="text-ok">上报</span></div>
+      <p class="login-brief">选择队伍并登记行动代号。你只会看到公开牌面，不会获得队长密钥。</p>
+      <div class="field mb12">
+        <span class="field-label">01 / 选择所属队伍</span>
+        <div class="team-pick operative-team-pick" id="opTeamPick">
+          <button type="button" class="team-pick-btn tp-red active" id="opPickRed" data-op-team="red"><span class="tp-name text-red">红队</span><span class="tp-sub">RED CELL</span></button>
+          <button type="button" class="team-pick-btn tp-blue" id="opPickBlue" data-op-team="blue"><span class="tp-name text-blue">蓝队</span><span class="tp-sub">BLUE CELL</span></button>
+          <button type="button" class="team-pick-btn tp-green hidden" id="opPickGreen" data-op-team="green"><span class="tp-name text-ok">绿队</span><span class="tp-sub">GREEN CELL</span></button>
+        </div>
+      </div>
+      <form id="opJoinForm" class="field" autocomplete="off">
+        <label class="field-label" for="opNameInput">02 / 输入行动代号</label>
+        <input id="opNameInput" class="input operative-name-input" maxlength="12" placeholder="例如：夜莺、北斗、阿岚" autocomplete="nickname" enterkeyhint="go" required>
+        <div class="field-hint">1～12 字，上报记录和投影会显示这个代号</div>
+        <div id="opJoinError" class="notice-box notice-danger hidden" role="alert"></div>
+        <button type="submit" class="btn btn-primary btn-lg btn-block mt8" id="btnOpJoin">接入行动频道</button>
+      </form>
+      <div class="mt16 center small muted"><span class="dot dot-green" id="opJoinConnDot"></span> <span id="opJoinConnText">正在检测加密链路…</span></div>
+    </div>
+    <a class="operative-captain-link" href="captain">队长请由此进入 →</a>
+  </div>
+
+  <div id="opMainView" class="hidden">
+    <header class="cap-header operative-header">
+      <div class="cap-header-inner">
+        <div class="cap-h-row">
+          <div class="row"><span class="cap-team-pill ctp-red" id="opTeamPill">红队队员</span><span class="turn-chip" id="opTurnChip">等待指令</span></div>
+          <div class="row">
+            <button type="button" class="icon-btn" id="btnOpRefresh" title="重新同步" aria-label="重新同步">↻</button>
+            <button type="button" class="icon-btn" id="btnOpLogout" title="退出频道" aria-label="退出频道">×</button>
+          </div>
+        </div>
+        <div class="cap-h-row small">
+          <span>代号 <b id="opNameLabel">—</b></span>
+          <span class="row"><span class="badge badge-dark mono" id="opTimer">01:30</span><span class="dot dot-green" id="opConnDot"></span><span class="tiny muted" id="opConnText">已连接</span></span>
+        </div>
+      </div>
+    </header>
+    <div id="opReconnBanner" class="reconn-banner hidden">链路中断，正在自动重连…</div>
+
+    <main class="cap-wrap operative-wrap">
+      <section class="operative-score-strip" id="opScoreStrip" aria-label="各队剩余特工"></section>
+      <section class="cap-clue-card operative-clue" id="opClueCard">
+        <div class="terminal-kicker" id="opStatusKicker">WAITING FOR CLUE</div>
+        <div class="operative-clue-line"><span id="opClueWord">等待队长发布线索</span><strong id="opClueNum">—</strong></div>
+        <div class="small muted" id="opStatusText">线索发布后，与队友讨论并上报一个代号。</div>
+        <div class="operative-progress" id="opGuessProgress"></div>
+      </section>
+      <div class="row between small mb4"><span class="bold">公开代号矩阵</span><span class="tiny muted" id="opBoardHint">当前不可上报</span></div>
+      <div class="cn-grid key-grid-cap operative-board" id="opBoard"></div>
+      <div id="opResult" class="operative-result hidden" role="status"></div>
+      <p class="center small muted mt12">上报即正式翻牌，结果会立即同步到投影。请先与队友确认。</p>
+    </main>
+  </div>
+
+  <div class="confirm-bar hidden" id="opConfirmBar">
+    <div class="confirm-bar-inner">
+      <div class="terminal-kicker">CONFIRM FIELD REPORT</div>
+      <div class="op-confirm-word" id="opConfirmWord">—</div>
+      <div class="small muted">身份尚未揭晓。确认后将正式翻牌，无法由队员撤回。</div>
+      <div class="row"><button type="button" class="btn btn-outline grow" id="btnOpCancel">再讨论一下</button><button type="button" class="btn btn-primary grow" id="btnOpConfirm">确认上报</button></div>
+    </div>
+  </div>
+
+  <script src="js/common.js"></script>
+  <script src="js/operative.js"></script>
+</body>
+</html>
