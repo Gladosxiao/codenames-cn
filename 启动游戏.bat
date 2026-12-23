@@ -6,13 +6,6 @@ cd /d "%~dp0"
 where node >nul 2>nul
 if errorlevel 1 goto NO_NODE
 
-if not exist "node_modules\qrcode-generator\package.json" goto NEED_INSTALL
-goto START
-
-:NEED_INSTALL
-echo [初始化] 正在安装二维码依赖（首次启动需要联网）...
-call npm install --no-audit --no-fund
-if errorlevel 1 goto NPM_FAIL
 goto START
 
 :START
@@ -29,11 +22,6 @@ echo  [错误] 未找到 Node.js！
 echo  请先安装 Node.js 18 或更高版本：https://nodejs.org/
 echo  安装完成后重新双击本文件即可。
 echo ============================================================
-pause
-exit /b 1
-
-:NPM_FAIL
-echo [错误] npm install 失败，请检查网络或代理设置后重试。
 pause
 exit /b 1
 

@@ -34,26 +34,11 @@
 3. **`codenames.game` 在线版前端公开逻辑**
    - 参考点：词包混入档位概念（many / some / few / add）、卡牌讨论标签（tag）、手掌确认翻牌交互、色盲辅助符号开关。本项目的混入算法改写为权重 + 最大余数法配额分配，与官方实现代码不同。
 
-## 4. 运行时依赖许可证
+## 4. 运行时与开发依赖
 
-### `qrcode-generator`（`2.0.4`）
+当前版本没有第三方运行时依赖；HTTP、SSE、鉴权、像素界面、SVG 图标和 WebAudio 音效均由项目自身代码实现。
 
-- 仓库：<https://github.com/kazuhikoarase/qrcode-generator>
-- 头部声明与许可证：MIT License
-- 原始版权信息：
+### `playwright-core`（仅开发测试）
 
-```
-QR Code Generator for JavaScript
-Copyright (c) 2009 Kazuhiko Arase
-URL: http://www.d-project.com/
-Licensed under the MIT license: http://www.opensource.org/licenses/mit-license.php
-
-The word 'QR Code' is registered trademark of DENSO WAVE INCORPORATED
-http://www.denso-wave.com/qrcode/faqpatent-e.html
-```
-
-MIT 许可全文与项目根目录 `LICENSE` 中的条款一致。
-
-## 5. 开发与测试依赖
-
-- `playwright-core`（仅 `devDependencies`，用于 E2E 自动化测试，运行游戏不加载）：Apache-2.0 License，Copyright Microsoft Corporation。
+- 仅位于 `devDependencies`，用于 E2E 自动化测试，运行游戏不加载。
+- Apache-2.0 License，Copyright Microsoft Corporation。
