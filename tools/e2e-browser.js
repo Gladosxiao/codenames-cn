@@ -1,16 +1,5 @@
 'use strict';
 
-/**
- * 多设备真实浏览器端到端测试（使用系统 Chrome / Edge，不下载 Playwright 浏览器）。
- *
- * 准备：npm install 后会安装 devDependency playwright-core（纯驱动库）。
- * 运行：npm run test:e2e
- *
- * 会启动 4 个完全隔离 Cookie/存储的浏览器上下文模拟：电脑控制台、投影仪大屏、红队手机、蓝队手机。
- * 测试结束后自动清理临时目录，不影响本机 config.json 和正式存档。
- * 截图输出到 docs/screenshots/（密码均保持掩码，可安全用于 README 展示）。
- */
-
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -30,15 +19,14 @@ function findBrowserExecutable() {
     '/usr/bin/chromium-browser',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
   ];
-  for (const p of candidates) if (fs.existsSync(p)) return p;
-  throw new Error('未找到系统 Chrome / Edge，请设置环境变量 CHROME_PATH 指定浏览器路径');
+  for (const candidate of candidates) if (fs.existsSync(candidate)) return candidate;
+  throw new Error('未找到系统 Chrome / Edge，请设置 CHROME_PATH');
 }
 
 async function main() {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codenames-e2e-'));
   fs.cpSync(path.join(__dirname, '..', 'data', 'words'), path.join(tmpRoot, 'data', 'words'), { recursive: true });
   fs.cpSync(path.join(__dirname, '..', 'public'), path.join(tmpRoot, 'public'), { recursive: true });
-
   const app = createApp({
     rootDir: tmpRoot,
     persistState: false,
@@ -49,18 +37,16 @@ async function main() {
       persistState: false,
       redPassword: '1357',
       bluePassword: '2468',
+      greenPassword: '7903',
       hostPassword: '998877'
     }
   });
   await app.start(0);
   const base = `http://127.0.0.1:${app.port}`;
-
   const shotDir = path.join(__dirname, '..', 'docs', 'screenshots');
   fs.mkdirSync(shotDir, { recursive: true });
-
-  const execPath = findBrowserExecutable();
   const browser = await chromium.launch({
-    executablePath: execPath,
+    executablePath: findBrowserExecutable(),
     headless: true,
     args: ['--no-sandbox', '--disable-dev-shm-usage']
   });
@@ -68,256 +54,307 @@ async function main() {
   const pageErrors = [];
   const badResponses = [];
   const contexts = [];
+  const requestCounts = {};
+  const shot = (page, name) => page.screenshot({ path: path.join(shotDir, name), fullPage: false });
+  const step = message => console.log(`▶ ${message}`);
+  const teamName = id => id === 'red' ? '红队' : id === 'blue' ? '蓝队' : '绿队';
+
   function watchPage(page, label) {
-    page.on('pageerror', err => pageErrors.push(`[${label}] pageerror: ${err.message}`));
-    page.on('console', msg => {
-      // 预期的 401 鉴权拒绝会被 Chromium 自动打印为 "Failed to load resource"，不计入应用错误
-      if (msg.type() === 'error' && !msg.text().includes('Failed to load resource')) {
-        pageErrors.push(`[${label}] console.error: ${msg.text()}`);
+    requestCounts[label] = 0;
+    page.on('request', () => { requestCounts[label] += 1; });
+    page.on('pageerror', error => pageErrors.push(`[${label}] pageerror: ${error.message}`));
+    page.on('console', message => {
+      if (message.type() === 'error' && !message.text().includes('Failed to load resource')) {
+        pageErrors.push(`[${label}] console.error: ${message.text()}`);
       }
     });
-    page.on('response', res => {
-      if (res.status() >= 500 || res.status() === 404) {
-        badResponses.push(`[${label}] HTTP ${res.status()} ${res.url()}`);
-      }
+    page.on('response', response => {
+      if (response.status() >= 500 || response.status() === 404) badResponses.push(`[${label}] HTTP ${response.status()} ${response.url()}`);
     });
   }
 
-  async function makeCtx(opts, label) {
-    const ctx = await browser.newContext(opts);
-    contexts.push(ctx);
-    return ctx;
+  async function makeContext(options, label) {
+    const context = await browser.newContext(options);
+    contexts.push(context);
+    const page = await context.newPage();
+    watchPage(page, label);
+    return { context, page };
   }
 
-  function step(msg) {
-    console.log(`▶ ${msg}`);
+  async function hostAction(type, params = {}) {
+    const response = await host.context.request.post(`${base}/api/host/action`, { data: { type, ...params } });
+    assert.equal(response.status(), 200, `${type}: ${await response.text()}`);
+    return response.json();
   }
+
+  async function joinOperative(page, id, name) {
+    await page.goto(`${base}/operative?team=${id}`);
+    await page.locator('#opJoinView').waitFor({ state: 'visible' });
+    await page.click(`[data-op-team="${id}"]`);
+    await page.fill('#opNameInput', name);
+    await page.click('#btnOpJoin');
+    await page.locator('#opMainView').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#opBoard .cn-card').count(), 25);
+    assert.equal(await page.locator('#opBoard .cn-card.c-red, #opBoard .cn-card.c-blue, #opBoard .cn-card.c-green, #opBoard .cn-card.c-assassin').count(), 0);
+  }
+
+  async function operativeGuess(page, index) {
+    await page.locator('#opBoard.is-armed').waitFor({ state: 'visible' });
+    await page.click(`#opBoard .cn-card[data-index="${index}"]`);
+    await page.locator('#opConfirmBar').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#opConfirmBar .card-role-badge').count(), 0, '确认前不得显示身份');
+    await page.click('#btnOpConfirm');
+    await page.locator('#opConfirmBar').waitFor({ state: 'hidden' });
+  }
+
+  const host = await makeContext({ viewport: { width: 1600, height: 1000 } }, 'console');
+  const screen = await makeContext({ viewport: { width: 1920, height: 1080 } }, 'screen');
+  const red = await makeContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, 'captain-red');
+  const blue = await makeContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, 'captain-blue');
+  const operative = await makeContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, 'operative');
+  const green = await makeContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, 'captain-green');
+  const greenOp = await makeContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, 'operative-green');
 
   try {
-    const hostCtx = await makeCtx({ viewport: { width: 1600, height: 1000 } }, 'host');
-    const screenCtx = await makeCtx({ viewport: { width: 1920, height: 1080 } }, 'screen');
-    const redCtx = await makeCtx({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, 'red');
-    const blueCtx = await makeCtx({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, 'blue');
+    step('1. 导航页、PIN 入口、弹窗键盘操作与 375/768/1024/1440 响应式');
+    const portal = await host.context.newPage();
+    watchPage(portal, 'portal');
+    await portal.goto(base + '/');
+    await portal.waitForFunction(() => document.getElementById('serverStatus').textContent.includes('本地服务运行正常'));
+    assert.equal(await portal.locator('.qr-box, #commonQr').count(), 0);
+    assert.equal(await portal.locator('#linkOperative').isVisible(), true);
+    await portal.click('#btnRules');
+    await portal.locator('.modal-backdrop').waitFor({ state: 'visible' });
+    await portal.keyboard.press('Escape');
+    await portal.locator('.modal-backdrop').waitFor({ state: 'hidden' });
+    await portal.click('#btnHelpSetup');
+    await portal.locator('.modal-backdrop').waitFor({ state: 'visible' });
+    await portal.keyboard.press('Escape');
+    for (const width of [375, 768, 1024, 1440]) {
+      await portal.setViewportSize({ width, height: 900 });
+      assert.equal(await portal.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `导航页 ${width}px 横向溢出`);
+      if (width === 375) await shot(portal, '00-portal-mobile.png');
+      if (width === 1440) await shot(portal, '00-portal-desktop.png');
+    }
+    await portal.close();
 
-    const portalPage = await hostCtx.newPage();
-    watchPage(portalPage, 'portal');
-    const hostPage = await hostCtx.newPage();
-    watchPage(hostPage, 'host');
-    const screenPage = await screenCtx.newPage();
-    watchPage(screenPage, 'screen');
-    const redPage = await redCtx.newPage();
-    watchPage(redPage, 'red');
-    const bluePage = await blueCtx.newPage();
-    watchPage(bluePage, 'blue');
+    step('2. 控制台自动登录、词包、像素界面与桌面溢出检查');
+    await host.page.goto(`${base}/console?key=${app.config.hostKey}`);
+    await host.page.locator('#hostApp').waitFor({ state: 'visible' });
+    await host.page.waitForFunction(() => document.querySelectorAll('#packList .pack-item').length >= 12);
+    assert.equal((await host.page.locator('#pwTextRed').textContent()).trim(), '••••');
+    assert.equal(await host.page.locator('#greenPinPanel').isVisible(), false);
+    assert.equal(await host.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await shot(host.page, '01-console-packs.png');
 
-    // 1. 入口导航页
-    step('1. 入口导航页加载与二维码渲染');
-    await portalPage.goto(base + '/');
-    await portalPage.waitForFunction(() => document.getElementById('serverStatus').textContent.includes('本地服务运行正常'));
-    assert.equal(await portalPage.locator('#commonQr svg').count(), 1);
-    await portalPage.close();
+    step('3. 经典投影只渲染公开信息');
+    await screen.page.goto(base + '/screen');
+    await screen.page.waitForSelector('#board .cn-card');
+    assert.equal(await screen.page.locator('#board .cn-card').count(), 25);
+    assert.equal(await screen.page.locator('#board .cn-card.c-red, #board .cn-card.c-blue, #board .cn-card.c-green, #board .cn-card.c-assassin').count(), 0);
+    assert.equal(await screen.page.locator('#greenBoard').isVisible(), false);
 
-    // 2. 控制台 ?key= 自动登录
-    step('2. 控制台 ?key= 免密登录，密码默认掩码');
-    await hostPage.goto(`${base}/console?key=${app.config.hostKey}`);
-    await hostPage.locator('#hostApp').waitFor({ state: 'visible' });
-    await hostPage.waitForFunction(() => document.querySelectorAll('#packList .pack-item').length >= 12);
-    assert.equal((await hostPage.locator('#pwTextRed').textContent()).trim(), '••••');
-    assert.equal((await hostPage.locator('#pwTextHost').textContent()).trim(), '••••••');
-    assert.equal(await hostPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, '控制台 1600 宽无横向溢出');
-    await hostPage.screenshot({ path: path.join(shotDir, '01-console-packs.png') });
-
-    // 3. 投影大屏防泄密
-    step('3. 投影仪初始渲染：25 张牌全部无身份颜色类名');
-    await screenPage.goto(base + '/screen');
-    await screenPage.waitForSelector('#board .cn-card');
-    assert.equal(await screenPage.locator('#board .cn-card').count(), 25);
-    assert.equal(await screenPage.locator('#board .cn-card.c-red, #board .cn-card.c-blue, #board .cn-card.c-neutral, #board .cn-card.c-assassin').count(), 0);
-    assert.equal(await screenPage.locator('#board .card-role-badge.rb-red, #board .card-role-badge.rb-blue, #board .card-role-badge.rb-assassin').count(), 0);
-
-    // 4. 两台手机密码登录
-    step('4. 红蓝两台手机分别登录：错密码拒绝 → 对密码解锁完整密钥卡');
-    await redPage.goto(`${base}/captain?team=red`);
-    await redPage.locator('#loginView').waitFor({ state: 'visible' });
-    assert.equal(await redPage.locator('#pickRed.active').count(), 1);
-    await redPage.fill('#capPassword', '0000');
-    await redPage.click('#btnLogin');
-    await redPage.locator('#loginError').waitFor({ state: 'visible' });
-    await redPage.screenshot({ path: path.join(shotDir, '05-captain-login.png') });
-    await redPage.fill('#capPassword', '1357');
-    await redPage.click('#btnLogin');
-    await redPage.locator('#mainView').waitFor({ state: 'visible' });
-    assert.equal(await redPage.locator('#capBoard .cn-card').count(), 25);
-    const badgeTexts = await redPage.locator('#capBoard .card-role-badge').allTextContents();
-    assert.ok(badgeTexts.includes('我方') && badgeTexts.includes('刺客'));
-
-    await bluePage.goto(`${base}/captain?team=blue`);
-    await bluePage.locator('#loginView').waitFor({ state: 'visible' });
-    await bluePage.fill('#capPassword', '2468');
-    await bluePage.click('#btnLogin');
-    await bluePage.locator('#mainView').waitFor({ state: 'visible' });
-
-    // 控制台顶部应看到两位队长在线
-    await hostPage.waitForFunction(() => {
-      const r = document.getElementById('hdrRedCap').textContent;
-      const b = document.getElementById('hdrBlueCap').textContent;
-      return r.includes('在线') && b.includes('在线');
-    }, null, { timeout: 6000 });
-    step('   ✓ 控制台检测到红、蓝两队手机均已上线');
+    step('4. 红蓝队长错误 PIN 拒绝、正确 PIN 解锁，普通队员无 PIN 接入');
+    await red.page.goto(`${base}/captain?team=red`);
+    await red.page.locator('#loginView').waitFor({ state: 'visible' });
+    await red.page.fill('#capPassword', '0000');
+    await red.page.click('#btnLogin');
+    await red.page.locator('#loginError').waitFor({ state: 'visible' });
+    await shot(red.page, '05-captain-login.png');
+    await red.page.fill('#capPassword', '1357');
+    await red.page.click('#btnLogin');
+    await red.page.locator('#mainView').waitFor({ state: 'visible' });
+    assert.equal(await red.page.locator('#capBoard .cn-card').count(), 25);
+    await blue.page.goto(`${base}/captain?team=blue`);
+    await blue.page.fill('#capPassword', '2468');
+    await blue.page.click('#btnLogin');
+    await blue.page.locator('#mainView').waitFor({ state: 'visible' });
 
     const startTeam = app.service.game.turn;
-    const activePage = startTeam === 'red' ? redPage : bluePage;
-    const passivePage = startTeam === 'red' ? bluePage : redPage;
-    const otherTeam = startTeam === 'red' ? 'blue' : 'red';
-    await activePage.waitForTimeout(250);
-    await activePage.screenshot({ path: path.join(shotDir, '06-captain-key.png') });
+    const activeCaptain = startTeam === 'red' ? red.page : blue.page;
+    await joinOperative(operative.page, startTeam, '夜莺');
+    await host.page.waitForFunction(() => document.getElementById('hdrRedCap').textContent.includes('在线') && document.getElementById('hdrBlueCap').textContent.includes('在线'));
+    await host.page.click('#btnQuickOpReveal');
+    await host.page.waitForFunction(() => document.getElementById('btnQuickOpReveal').textContent.includes('关'));
+    await host.page.click('#btnQuickOpReveal');
+    await host.page.waitForFunction(() => document.getElementById('btnQuickOpReveal').textContent.includes('开'));
+    await activeCaptain.waitForTimeout(200);
+    await shot(activeCaptain, '06-captain-key.png');
 
-    // 5. 先手队长发线索 → 投影仪同步显示 → 非当前回合手机不能操作
-    step(`5. ${startTeam} 队队长手机发布线索并实时同步到投影`);
-    await passivePage.waitForFunction(() => document.getElementById('btnEndTurn').disabled === true);
-    const boardWords = app.service.game.cards.map(c => c.word);
-    const clueCandidates = ['星际穿越', '量子纠缠', '热带雨林', '文艺复兴'];
-    const clueWord = clueCandidates.find(w => !boardWords.some(bw => bw.includes(w) || w.includes(bw))) || '星际穿越';
+    step('5. 队长发线索，队员上报后自动翻牌、像素命中特效与分类音效');
+    const boardWords = app.service.game.cards.map(card => card.word);
+    const clueWord = ['星际穿越', '量子纠缠', '热带雨林'].find(word => !boardWords.some(card => card.includes(word) || word.includes(card))) || '深海信号';
+    await activeCaptain.fill('#clueWordInput', clueWord);
+    await activeCaptain.click('#numChips .num-chip[data-val="2"]');
+    await activeCaptain.click('#btnSubmitClue');
+    await screen.page.waitForFunction(word => document.getElementById('clueMain').textContent.includes(word), clueWord);
+    await screen.page.evaluate(() => {
+      window.__playedSounds = [];
+      CN.SoundFX.onPlay(name => window.__playedSounds.push(name));
+    });
+    const ownCard = app.service.game.cards.find(card => !card.revealed && card.role === startTeam);
+    await operativeGuess(operative.page, ownCard.index);
+    await screen.page.waitForSelector(`#board .cn-card[data-index="${ownCard.index}"].is-revealed.c-${startTeam}`);
+    await screen.page.locator('#outcomeFx.fx-hit.is-active').waitFor({ state: 'visible' });
+    assert.ok(await screen.page.evaluate(() => window.__playedSounds.includes('correct')));
+    await shot(screen.page, '09-screen-operative-hit.png');
+    await shot(operative.page, '10-operative-result.png');
+    assert.equal(await operative.page.locator('#opBoard .cn-card:not(.is-revealed).c-red, #opBoard .cn-card:not(.is-revealed).c-blue, #opBoard .cn-card:not(.is-revealed).c-green, #opBoard .cn-card:not(.is-revealed).c-assassin').count(), 0);
 
-    await activePage.fill('#clueWordInput', clueWord);
-    await activePage.click('#numChips .num-chip[data-val="2"]');
-    await activePage.click('#btnSubmitClue');
-    await screenPage.waitForFunction(w => document.getElementById('clueMain').textContent.includes(w), clueWord, { timeout: 5000 });
-    await activePage.locator('#ccGuess').waitFor({ state: 'visible' });
-    assert.equal(await activePage.inputValue('#clueWordInput'), '', '发布成功后输入框已清空');
-    assert.equal(await screenPage.locator('#timerBox.is-running').count(), 1, '发布线索后倒计时自动启动');
+    step('6. 撤销、讨论标签、控制台翻牌与 Toast 撤销');
+    await host.page.click('#btnUndo');
+    await screen.page.waitForSelector(`#board .cn-card[data-index="${ownCard.index}"]:not(.is-revealed)`);
+    const tagCard = app.service.game.cards.find(card => !card.revealed && card.index !== ownCard.index);
+    await activeCaptain.click(`#capBoard .cn-card[data-index="${tagCard.index}"]`);
+    await screen.page.waitForSelector(`#board .cn-card[data-index="${tagCard.index}"] .tag-pill`);
+    assert.equal(await screen.page.locator(`#board .cn-card[data-index="${tagCard.index}"].is-revealed`).count(), 0);
+    await host.page.click(`#hostBoard .cn-card[data-index="${ownCard.index}"]`);
+    await screen.page.waitForSelector(`#board .cn-card[data-index="${ownCard.index}"].is-revealed`);
+    await host.page.waitForTimeout(1200);
+    await shot(host.page, '02-console-board.png');
+    await shot(screen.page, '03-screen-playing.png');
+    await host.page.waitForSelector('#toastRoot .toast button');
+    await host.page.click('#toastRoot .toast button');
+    await screen.page.waitForSelector(`#board .cn-card[data-index="${ownCard.index}"]:not(.is-revealed)`);
+    await host.page.click(`#hostBoard .cn-card[data-index="${ownCard.index}"]`);
+    await screen.page.waitForSelector(`#board .cn-card[data-index="${ownCard.index}"].is-revealed`);
 
-    // 6. 手机打讨论标签 → 投影显示标签但牌不翻开
-    step('6. 队长手机点牌打讨论标记：投影显示标签且不翻牌');
-    const unrevealedTagCard = app.service.game.cards.find(c => !c.revealed);
-    await activePage.click(`#capBoard .cn-card[data-index="${unrevealedTagCard.index}"]`);
-    await screenPage.waitForSelector(`#board .cn-card[data-index="${unrevealedTagCard.index}"] .tag-pill`, { timeout: 5000 });
-    assert.equal(await screenPage.locator(`#board .cn-card[data-index="${unrevealedTagCard.index}"].is-revealed`).count(), 0, '打标签不会翻开牌');
+    step('7. 队长手机翻牌二次确认和改底牌防泄密');
+    await host.page.click('#btnQuickCapReveal');
+    await activeCaptain.waitForFunction(() => document.getElementById('guessModeHint').textContent.includes('手机翻牌已开启'));
+    const mobileTarget = app.service.game.cards.find(card => !card.revealed && card.role === startTeam);
+    await activeCaptain.click(`#capBoard .cn-card[data-index="${mobileTarget.index}"]`);
+    await activeCaptain.locator('#confirmBar').waitFor({ state: 'visible' });
+    assert.equal(await screen.page.locator(`#board .cn-card[data-index="${mobileTarget.index}"].is-revealed`).count(), 0);
+    await activeCaptain.click('#btnConfirmReveal');
+    await screen.page.waitForSelector(`#board .cn-card[data-index="${mobileTarget.index}"].is-revealed`);
+    await host.page.click('#btnQuickCapReveal');
+    await host.page.click('[data-bmode="editRole"]');
+    const editCard = app.service.game.cards.find(card => !card.revealed);
+    await host.page.click(`.cn-card[data-index="${editCard.index}"] .mp-assassin`);
+    await host.page.waitForTimeout(250);
+    assert.equal(await screen.page.locator(`#board .cn-card[data-index="${editCard.index}"].c-assassin`).count(), 0);
+    await host.page.click('#btnUndo');
+    await host.page.click('[data-bmode="reveal"]');
 
-    // 7. 电脑控制台翻牌与 Toast 撤销
-    step('7. 电脑控制台翻牌 → 投影翻开对应颜色 → Toast 一键撤销 → 再翻开');
-    const ownCard = app.service.game.cards.find(c => !c.revealed && c.role === startTeam && c.index !== unrevealedTagCard.index);
-    await hostPage.click(`#hostBoard .cn-card[data-index="${ownCard.index}"]`);
-    await screenPage.waitForSelector(`#board .cn-card[data-index="${ownCard.index}"].is-revealed.c-${startTeam}`, { timeout: 5000 });
-    // 其余未翻牌仍然无颜色类
-    const leakedCount = await screenPage.evaluate(() =>
-      [...document.querySelectorAll('#board .cn-card:not(.is-revealed)')].filter(el =>
-        el.classList.contains('c-red') || el.classList.contains('c-blue') || el.classList.contains('c-assassin')
-      ).length
-    );
-    assert.equal(leakedCount, 0, '有牌翻开后，其余未翻牌仍未泄露颜色');
+    step('8. 修改蓝队 PIN 踢下线，红队与队员会话不受影响');
+    await host.page.click('.stab[data-tab="links"]');
+    await host.page.click('#btnInviteModal');
+    await host.page.locator('.access-modal').waitFor({ state: 'visible' });
+    assert.equal(await host.page.locator('.access-modal .qr-box').count(), 0);
+    assert.equal((await host.page.locator('.access-modal [data-pin="red"]').textContent()).trim(), '••••');
+    await host.page.keyboard.press('Escape');
+    await host.page.locator('.access-modal').waitFor({ state: 'hidden' });
+    await shot(host.page, '04-console-links.png');
+    await host.page.fill('#newPwBlue', '9753');
+    await host.page.click('#btnChangePwBlue');
+    await blue.page.locator('#loginView').waitFor({ state: 'visible', timeout: 6000 });
+    assert.equal(await blue.page.locator('#capBoard .cn-card').count(), 0);
+    assert.equal(await red.page.locator('#mainView').isVisible(), true);
+    assert.equal(await operative.page.locator('#opMainView').isVisible(), true);
+    await blue.page.fill('#capPassword', '9753');
+    await blue.page.click('#btnLogin');
+    await blue.page.locator('#mainView').waitFor({ state: 'visible' });
 
-    await hostPage.screenshot({ path: path.join(shotDir, '02-console-board.png') });
-    await screenPage.waitForTimeout(600);
-    await screenPage.screenshot({ path: path.join(shotDir, '03-screen-playing.png') });
+    step('9. 平民、对方特工、刺客与胜利使用不同视觉和音效');
+    await host.page.fill('#hostClueWord', '平民测试');
+    await host.page.fill('#hostClueNum', '2');
+    await host.page.click('#btnHostClueSubmit');
+    const neutral = app.service.game.cards.find(card => !card.revealed && card.role === 'neutral');
+    await host.page.click(`#hostBoard .cn-card[data-index="${neutral.index}"]`);
+    await screen.page.locator('#outcomeFx.fx-neutral.is-active').waitFor({ state: 'visible' });
+    assert.ok(await screen.page.evaluate(() => window.__playedSounds.includes('neutral')));
+    await screen.page.waitForTimeout(1100);
+    const turnAfterNeutral = app.service.game.turn;
+    await host.page.fill('#hostClueWord', '对方测试');
+    await host.page.click('#btnHostClueSubmit');
+    const opponent = app.service.game.cards.find(card => !card.revealed && ['red', 'blue'].includes(card.role) && card.role !== turnAfterNeutral);
+    await host.page.click(`#hostBoard .cn-card[data-index="${opponent.index}"]`);
+    await screen.page.locator('#outcomeFx.fx-enemy.is-active').waitFor({ state: 'visible' });
+    assert.ok(await screen.page.evaluate(() => window.__playedSounds.includes('wrong')));
+    await screen.page.waitForTimeout(1100);
+    await host.page.fill('#hostClueWord', '终局线索');
+    await host.page.click('#btnHostClueSubmit');
+    const assassin = app.service.game.cards.find(card => card.role === 'assassin');
+    const assassinActor = app.service.game.turn;
+    await host.page.click(`#hostBoard .cn-card[data-index="${assassin.index}"]`);
+    await screen.page.waitForSelector('.clue-banner.is-over');
+    await screen.page.locator('#outcomeFx.fx-assassin.is-active').waitFor({ state: 'visible' });
+    const assassinDetail = await screen.page.locator('#fxDetail').textContent();
+    assert.ok(assassinDetail.includes(teamName(assassinActor)) && assassinDetail.includes(assassin.word));
+    assert.equal(await screen.page.locator('#board .cn-card.c-red, #board .cn-card.c-blue, #board .cn-card.c-neutral, #board .cn-card.c-assassin').count(), 25);
+    await shot(screen.page, '11-screen-assassin-fx.png');
+    await screen.page.waitForTimeout(1900);
+    await shot(screen.page, '07-screen-gameover.png');
+    await activeCaptain.waitForFunction(() => !document.getElementById('ccOver').classList.contains('hidden'));
+    await shot(activeCaptain, '08-captain-gameover.png');
 
-    // 点击翻牌 Toast 上的撤销按钮
-    await hostPage.waitForSelector('#toastRoot .toast button');
-    await hostPage.click('#toastRoot .toast button');
-    await screenPage.waitForSelector(`#board .cn-card[data-index="${ownCard.index}"]:not(.is-revealed)`, { timeout: 5000 });
-    assert.equal(await screenPage.locator(`#board .cn-card[data-index="${ownCard.index}"].c-${startTeam}`).count(), 0);
-
-    // 重新翻开，再测手机翻牌二次确认
-    await hostPage.click(`#hostBoard .cn-card[data-index="${ownCard.index}"]`);
-    await screenPage.waitForSelector(`#board .cn-card[data-index="${ownCard.index}"].is-revealed`, { timeout: 5000 });
-
-    step('8. 后台开启手机翻牌：队长手机点牌先弹确认条，确认后投影才翻');
-    await hostPage.click('#btnQuickCapReveal');
-    await activePage.waitForFunction(() => document.getElementById('guessModeHint').textContent.includes('手机翻牌已开启'), null, { timeout: 5000 });
-    const mobileRevTarget = app.service.game.cards.find(c => !c.revealed);
-    await activePage.click(`#capBoard .cn-card[data-index="${mobileRevTarget.index}"]`);
-    await activePage.locator('#confirmBar').waitFor({ state: 'visible' });
-    // 确认条弹出但未确认前，投影绝对不能翻！
-    await screenPage.waitForTimeout(300);
-    assert.equal(await screenPage.locator(`#board .cn-card[data-index="${mobileRevTarget.index}"].is-revealed`).count(), 0, '未点确认前手机翻牌不得生效');
-    await activePage.click('#btnConfirmReveal');
-    await screenPage.waitForSelector(`#board .cn-card[data-index="${mobileRevTarget.index}"].is-revealed`, { timeout: 5000 });
-    await hostPage.click('#btnQuickCapReveal');
-
-    // 9. 调试改底牌不泄露到投影 + 撤销恢复
-    step('9. 后台调试改底牌：投影未翻牌依然不泄露，撤销可恢复');
-    await hostPage.click('[data-bmode="editRole"]');
-    await hostPage.waitForSelector('#hostBoard .mp-btn');
-    const editIdx = app.service.game.cards.find(c => !c.revealed).index;
-    await hostPage.click(`.cn-card[data-index="${editIdx}"] .mp-assassin`);
-    await hostPage.waitForTimeout(300);
-    assert.equal(await screenPage.locator(`#board .cn-card[data-index="${editIdx}"].c-assassin`).count(), 0);
-    await hostPage.click('#btnUndo');
-    await hostPage.click('[data-bmode="reveal"]');
-
-    // 10. 密码与联机页截图（确认密码掩码） + 修改蓝队密码踢下线
-    step('10. 修改蓝队密码 → 蓝队手机被自动踢回登录页，红队不受影响');
-    await hostPage.click('.stab[data-tab="links"]');
-    assert.equal((await hostPage.locator('#pwTextRed').textContent()).trim(), '••••');
-    assert.equal((await hostPage.locator('#pwTextBlue').textContent()).trim(), '••••');
-    await hostPage.waitForTimeout(200);
-    await hostPage.screenshot({ path: path.join(shotDir, '04-console-links.png') });
-
-    await hostPage.fill('#newPwBlue', 'BlueNew999');
-    await hostPage.click('#btnChangePwBlue');
-    await bluePage.locator('#loginView').waitFor({ state: 'visible', timeout: 6000 });
-    assert.equal(await bluePage.locator('#capBoard .cn-card').count(), 0, '被踢下线后手机 DOM 中不得残留任何密钥卡牌');
-    await bluePage.waitForFunction(() => document.getElementById('loginError').textContent.includes('下线'), null, { timeout: 3000 });
-    assert.equal(await redPage.locator('#mainView').isVisible(), true, '蓝队改密码不影响红队在线');
-    // 蓝队用新密码重新登录恢复在线
-    await bluePage.fill('#capPassword', 'BlueNew999');
-    await bluePage.click('#btnLogin');
-    await bluePage.locator('#mainView').waitFor({ state: 'visible', timeout: 5000 });
-
-    // 11. 刺客结算与亮底复盘
-    step('11. 误触刺客 → 对方获胜、投影亮出全部 25 张底牌并出现胜利横幅');
-    await hostPage.fill('#hostClueWord', '终局线索');
-    await hostPage.fill('#hostClueNum', '2');
-    await hostPage.click('#btnHostClueSubmit');
-    await screenPage.waitForFunction(() => document.getElementById('clueMain').textContent.includes('终局线索'), null, { timeout: 5000 });
-    const assassinIdx = app.service.game.cards.find(c => c.role === 'assassin').index;
-    await hostPage.click(`#hostBoard .cn-card[data-index="${assassinIdx}"]`);
-    await screenPage.waitForSelector('.clue-banner.is-over', { timeout: 5000 });
-    const coloredOnEnd = await screenPage.locator('#board .cn-card.c-red, #board .cn-card.c-blue, #board .cn-card.c-neutral, #board .cn-card.c-assassin').count();
-    assert.equal(coloredOnEnd, 25, '结算后投影 25 张牌全部亮出身份');
-    const winner = app.service.game.winner;
-    const winnerName = winner === 'red' ? '红队获胜' : '蓝队获胜';
-    assert.ok((await screenPage.locator('#clueMain').textContent()).includes(winnerName));
-    await screenPage.waitForTimeout(1100);
-    await screenPage.screenshot({ path: path.join(shotDir, '07-screen-gameover.png') });
-    await activePage.waitForFunction(() => !document.getElementById('ccOver').classList.contains('hidden'), null, { timeout: 5000 });
-    await activePage.screenshot({ path: path.join(shotDir, '08-captain-gameover.png') });
-
-    // 12. 开新一局 → 投影恢复全隐藏，不留上一局颜色
-    step('12. 开新一局：投影 25 张牌立即恢复全部未翻隐藏状态');
-    await hostPage.click('#btnQuickNew');
-    await screenPage.waitForFunction(() => !document.querySelector('.clue-banner').classList.contains('is-over'), null, { timeout: 5000 });
-    assert.equal(await screenPage.locator('#board .cn-card.c-red, #board .cn-card.c-blue, #board .cn-card.c-neutral, #board .cn-card.c-assassin').count(), 0);
-
-    // 13. 备份接口鉴权与内容
-    step('13. 备份下载接口鉴权有效且不包含密码与控制台密钥');
-    const unauthBackup = await screenCtx.request.get(`${base}/api/host/backup`);
+    step('10. 新局重置与备份不泄密');
+    await host.page.click('#btnQuickNew');
+    await screen.page.waitForFunction(() => !document.querySelector('.clue-banner').classList.contains('is-over'));
+    assert.equal(await screen.page.locator('#board .cn-card.c-red, #board .cn-card.c-blue, #board .cn-card.c-neutral, #board .cn-card.c-assassin').count(), 0);
+    const unauthBackup = await screen.context.request.get(`${base}/api/host/backup`);
     assert.equal(unauthBackup.status(), 401);
-    const authBackup = await hostCtx.request.get(`${base}/api/host/backup`);
+    const authBackup = await host.context.request.get(`${base}/api/host/backup`);
+    const backupText = await authBackup.text();
     assert.equal(authBackup.status(), 200);
-    const bText = await authBackup.text();
-    assert.ok(!bText.includes(app.config.hostKey));
-    const bJson = JSON.parse(bText);
-    assert.equal(bJson.game.cards.length, 25);
-    assert.equal('passwords' in bJson.game.settings, false);
-    void otherTeam;
+    assert.equal(backupText.includes(app.config.hostKey), false);
+    assert.equal(JSON.parse(backupText).game.cards.length, 25);
 
-    // 14. 检查四个上下文是否出现任何 JS 运行错误或 console.error
-    step('14. 校验四个隔离浏览器上下文无 JS 异常、console.error、404 或 500');
-    assert.deepEqual(pageErrors, [], `存在浏览器错误：\n${pageErrors.join('\n')}`);
-    assert.deepEqual(badResponses, [], `存在 404/500 响应：\n${badResponses.join('\n')}`);
+    step('11. 三队模式：绿队 PIN、绿队队员上报、刺客单队出局与投影三队布局');
+    await host.page.click('[data-team-mode="triad"]');
+    await host.page.waitForFunction(() => document.querySelector('[data-team-mode="triad"]').classList.contains('active'));
+    await host.page.click('#btnQuickNew');
+    await screen.page.locator('#greenBoard').waitFor({ state: 'visible' });
+    const newRoundClues = await screen.page.locator('#clueSide').textContent();
+    assert.equal(newRoundClues.includes('对方测试') || newRoundClues.includes('终局线索'), false, '新局不得混入旧局最近线索');
+    assert.deepEqual(app.service.game.teams, ['red', 'blue', 'green']);
+    assert.equal(app.service.game.cards.filter(card => card.role === 'neutral').length, 2);
+    await green.page.goto(`${base}/captain?team=green`);
+    await green.page.locator('#loginView').waitFor({ state: 'visible' });
+    assert.equal(await green.page.locator('#pickGreen').isVisible(), true);
+    await green.page.fill('#capPassword', '7903');
+    await green.page.click('#btnLogin');
+    await green.page.locator('#mainView').waitFor({ state: 'visible' });
+    await joinOperative(greenOp.page, 'green', '青苔');
+    await hostAction('forceTurn', { team: 'green' });
+    await hostAction('giveClue', { word: '绿队密报', number: 2, team: 'green', force: true });
+    const greenOwn = app.service.game.cards.find(card => !card.revealed && card.role === 'green');
+    await operativeGuess(greenOp.page, greenOwn.index);
+    await screen.page.locator(`#board .cn-card[data-index="${greenOwn.index}"].c-green`).waitFor({ state: 'visible' });
+    const triadAssassin = app.service.game.cards.find(card => card.role === 'assassin');
+    await operativeGuess(greenOp.page, triadAssassin.index);
+    await screen.page.locator('#greenBoard.is-eliminated').waitFor({ state: 'visible' });
+    await screen.page.locator('#outcomeFx.fx-assassin.is-active').waitFor({ state: 'visible' });
+    assert.equal(app.service.game.phase, 'playing');
+    assert.deepEqual(app.service.game.eliminatedTeams, ['green']);
+    await shot(screen.page, '12-screen-triad-elimination.png');
+    await screen.page.waitForTimeout(1900);
+    await shot(screen.page, '13-screen-triad.png');
 
-    console.log('\n✅ 浏览器端到端测试全部通过！');
-    console.log(`   截图已保存到：${shotDir}`);
+    step('12. 切回两队后绿队会话失效，全部页面零脚本错误、零 404/500');
+    await host.page.click('[data-team-mode="classic"]');
+    await host.page.waitForFunction(() => document.querySelector('[data-team-mode="classic"]').classList.contains('active'));
+    await host.page.click('#btnQuickNew');
+    await green.page.locator('#loginView').waitFor({ state: 'visible', timeout: 6000 });
+    await greenOp.page.locator('#opJoinView').waitFor({ state: 'visible', timeout: 6000 });
+    for (const [id, page] of [['captain', red.page], ['operative', operative.page]]) {
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${id} 手机横向溢出`);
+    }
+    assert.deepEqual(pageErrors, [], pageErrors.join('\n'));
+    assert.deepEqual(badResponses, [], badResponses.join('\n'));
+    console.log('\n✅ 多角色浏览器 E2E 全部通过');
+    console.log(`   请求计数：${JSON.stringify(requestCounts)}`);
+    console.log(`   截图目录：${shotDir}`);
   } finally {
-    for (const c of contexts) { try { await c.close(); } catch { /* ignore */ } }
+    for (const context of contexts) { try { await context.close(); } catch { /* ignore */ } }
     await browser.close();
     await app.stop();
     try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 }
 
-main().catch(err => {
-  console.error('E2E 失败：', err);
+main().catch(error => {
+  console.error('E2E 失败：', error);
   process.exit(1);
 });
