@@ -69,6 +69,8 @@ SSE 使用 `retry: 3000`、15 秒注释心跳、`X-Accel-Buffering: no`。POST �
 - 刺客：当前队加入 `eliminatedTeams`，`elimination={team,index}`，阶段保持 `playing`，其余两队继续。
 - 单刺客牌保持公开；不存在“第二次刺客淘汰”。找齐任一未出局队的全部词，该队获胜。
 - `unrevealCard` 盖回对应刺客牌时清除 `elimination` 并恢复该队资格；undo 直接恢复快照。
+- 已出局队伍不是可行动队：`giveClue`、`endTurn`、`revealCard`、`toggleTag` 和 `forceOutcome` 都以 `TEAM_ELIMINATED` 拒绝该队；`host` 仍可给场上队伍操作，或盖回刺客牌恢复该队资格。
+- `setCardRole` 只接受当前模式的队伍身份、`neutral` 或 `assassin`，三队模式可设置绿队；经典模式写绿队返回 `INVALID_ROLE`。
 - `startTeamMode='alternate'` 在三队间轮换。推荐三局一小赛平衡行动位差异。
 
 `settings.teamMode` 是下一次开局的配置；当前牌局实际模式由顶层 `game.teamMode/game.teams` 决定。主持人局中切换设置不会改写当前 25 张牌。`startFreshGame` 根据新设置创建候选状态，候选提交后吊销不再存在于 `teams` 的移动会话。
@@ -102,6 +104,7 @@ SSE 使用 `retry: 3000`、15 秒注释心跳、`X-Accel-Buffering: no`。POST �
   timer: Timer,
   paused: false,
   resumeTimerOnUnpause: false,
+  timerResumeAfterOver: false, // 结算前计时器是否在运行，用于盖回/取消结算后恢复
   settings: Settings,
   history: [{id,ts,type,text,actor,round,...publicExtra}],
   auditLog: [{id,ts,text,actor,...}],  // host only
@@ -130,6 +133,10 @@ SSE 使用 `retry: 3000`、15 秒注释心跳、`X-Accel-Buffering: no`。POST �
 - 暂停冻结 `remainingMs`，恢复时重建 `endsAt`。
 - 暂停期间主持人代发线索：计时器保持冻结并设置 `resumeTimerOnUnpause=true`，不能出现“暂停却运行”。此路径有专门回归测试。
 - 服务重启时已经过期的计时器只标记超时，不自动换队。
+- 结算时记录 `timerResumeAfterOver`；`unrevealCard` 或 `forceOutcome(null)` 恢复进行态时，只有此前计时确实在运行才以 `remainingMs` 重建 `endsAt`，原本未启动的计时器保持停止。
+- 撤销快照的计时器用相对剩余时间保存（`__timerRemainingMs`），`applySnapshot` 按当前时刻重锚 `endsAt`；剩余时间为 0 的快照恢复为 `running=false, timedOut=true`，所以撤销计时器到期不会立即再次到期或吞掉重做栈。
+- 若撤销/取消结算后行动队已出局，`ensureActiveTurn` 会切到下一支未出局队伍并重置该回合状态。
+- 调试用 `timer start seconds=1..3600` 只设置当前 `timer.durationSec`，不改写 5～3600 范围的默认 `settings.timerSeconds`；`timer reset` 无论输入或当前时长如何都会夹回 5～3600 秒。
 - `service.syncTimer()` 是唯一进程级计时句柄调度入口。
 
 ## 6. Settings 摘要
@@ -150,7 +157,7 @@ SSE 使用 `retry: 3000`、15 秒注释心跳、`X-Accel-Buffering: no`。POST �
 | `autoStartTimerOnClue` | `true` | 发布线索自动计时 |
 | `autoStartTimerOnTurn` | `false` | 回合开始即计时 |
 | `timerAutoEndTurn` | `false` | 猜测阶段超时自动换队 |
-| `colorblind` | `false` | 红●、蓝▲、绿◆、民■、刺✕ |
+| `colorblind` | `false` | 红●、蓝▲、绿◆、民■、刺✕；投影、队员端和队长端均显示，未公开颜色不显示 |
 | `soundEnabled` | `true` | 投影音效 |
 | `screenTheme` | `dark` | `dark/light` |
 | `fontScale` | `1` | 0.8～1.5 |
@@ -174,7 +181,9 @@ SSE 使用 `retry: 3000`、15 秒注释心跳、`X-Accel-Buffering: no`。POST �
 - `configOverride` 也重新校验，测试不能绕过 PIN 契约。
 - 登录错误按 IP 5 分钟 20 次限流；日志不记录提交的 PIN。
 - 修改队长 PIN 默认只吊销该队 captain 会话，不踢普通队员。
-- 模式移除某队时，该队 captain 和 operative 都失效并收到 `kicked`。
+- 模式移除某队时，该队 captain 和 operative 都失效并收到 `kicked`。`afterCommit` 在任何提交后按 `game.teams` 统一清理会话，因此开新局、撤销/重做切换模式、导入旧备份都会永久吊销离开牌局的会话，不能靠之后切回模式复用旧 Cookie。
+- `logoutCaptain` 删除会话后立即调用 `closeSseForSessionTokens`，退出登录的队长/队员旧 SSE 会收到 `kicked` 并关闭。
+- SSE 不能只靠连接建立时鉴权：`broadcastNow` 广播前和每 15 秒心跳都会重新校验会话 TTL、角色、队伍与当前 `game.teams`；无效连接先收到 `kicked`，不会收到新的状态快照。
 - `getCaptainSession/getOperativeSession` 同时校验角色，Cookie 不能跨角色调用。
 - 普通队员每队最多保留 12 个会话，超出时移除最旧会话。
 - 普通队员接入面向受控局域网，行动代号会出现在公开上报记录和投影；主持人可关闭上报或吊销移动端会话。
@@ -205,9 +214,9 @@ SSE 使用 `retry: 3000`、15 秒注释心跳、`X-Accel-Buffering: no`。POST �
 - `host`
 - `public`
 - `captain:<team>`
-- `operative:<team>`
+- `operative:<team>:<viewerName>`
 
-普通队员必须按队伍隔离；不能让多个 operative 共用 `operative` 键。集成测试同时监听两队 operative SSE 并断言 `viewerTeam`，浏览器测试覆盖三队混合连接。
+普通队员必须按队伍隔离；不能让多个 operative 共用 `operative` 键。`viewerName` 也进入键和 `serializeFor`，所以广播和初连快照都能保留各自的行动代号。集成测试同时监听两队 operative SSE 并断言 `viewerTeam` 与 `viewerName`，浏览器测试覆盖三队混合连接。
 
 ## 9. 事务与撤销
 
@@ -223,9 +232,9 @@ transact(label, actor, fn, options) {
 }
 ```
 
-开局先在候选对象完成抽词，失败不污染当前牌局。`GAMEPLAY_FIELDS` 包含牌面、回合、线索、比分、计时、`teamMode/teams/eliminatedTeams/elimination` 等；不包含 settings、词包配比、公告、历史和审计，因此撤销不会回退刚调整的后台设置。
+开局先在候选对象完成抽词，失败不污染当前牌局。`GAMEPLAY_FIELDS` 包含牌面、回合、线索、比分、计时、`teamMode/teams/eliminatedTeams/elimination/timerResumeAfterOver` 等；不包含 settings、词包配比、公告、历史和审计，因此撤销不会回退刚调整的后台设置。
 
-undo/redo 保留连续历史和审计，`rev` 仍递增。各栈最多 30。标签、计时微调、设置和公告默认不新增撤销快照。
+undo/redo 保留连续历史和审计，`rev` 仍递增。各栈最多 30。标签、计时微调、设置和公告默认不新增撤销快照。计时快照额外保存剩余毫秒数并在恢复时重锚；计时自然到期仍进入撤销栈，但撤销到期的旧快照会把计时器恢复为已超时停止，而不是立刻再次触发 `onTimerFire`。
 
 ## 10. 队员上报流程
 
@@ -253,7 +262,7 @@ POST /api/operative/guess {index}
 
 投影根据 `color===team` 区分己方命中与对方特工。普通队员上报、控制台和队长翻牌共用同一状态迁移和信号路径。
 
-WebAudio 全部本地合成。`CN.SoundFX.onPlay` 提供只读诊断订阅，E2E 用它确认 `correct/neutral/wrong/assassin` 的真实调用，不依赖能否听到扬声器。`prefers-reduced-motion` 下保留文字结果，关闭粒子、扫描和震动。
+WebAudio 全部本地合成。`CN.SoundFX.onPlay` 提供只读诊断订阅，E2E 用它确认 `correct/neutral/wrong/assassin` 的真实调用，不依赖能否听到扬声器。投影直接按 `lastSignal` 分类播放，控制台本机翻牌也按 `res.state.lastSignal` 分类，不再用翻牌后的 `state.turn` 反推行动队。`prefers-reduced-motion` 下保留文字结果，关闭粒子、扫描和震动。
 
 ## 12. HTTP API 速查
 
@@ -264,6 +273,8 @@ WebAudio 全部本地合成。`CN.SoundFX.onPlay` 提供只读诊断订阅，E2E
 ```
 
 成功动作通常返回 `{ok:true,...result,state}`。
+
+常见错误码：`TEAM_ELIMINATED`（已出局队伍不能行动/被代发线索/打标签/判胜）、`INVALID_ROLE`（改底牌身份不适用于当前模式）、`INVALID_BACKUP`（备份结构校验失败，原牌局未变）、`BODY_TOO_LARGE`（请求体超限）。非空请求体必须是 `application/json`。默认 JSON 上限 256KB，`/api/host/action` 为 2MB，`/api/host/restore` 为 5MB；超限时服务器排空并丢弃剩余请求体后返回可读的 413 JSON，而不是直接重置连接。
 
 ### 公共
 
@@ -301,9 +312,10 @@ WebAudio 全部本地合成。`CN.SoundFX.onPlay` 提供只读诊断订阅，E2E
 
 - `config.json`：端口、host、basePath、openBrowser、persistState、三队 PIN、hostPassword、hostKey。
 - `data/runtime/state.json`：game、undo、redo、sessions，200ms 防抖，临时文件 + rename。
-- 加载旧存档时合并默认设置，`normalizeGameTeams` 补经典 teams/score/eliminated 字段。
+- 加载旧存档时合并默认设置，`normalizeGameTeams` 补经典 teams/score/eliminated 字段。启动恢复与备份导入共用 `normalizeImportedGame`：校验 25 张卡的连续 index、词语唯一、当前模式允许的身份/tag、计时器字段与暂停互斥、`initialCounts`、回合/结算字段等。
 - 备份含 game 与最近 10 条 undo，不含 PIN、hostKey、Cookie 或 sessions。
-- 恢复备份也做队伍归一化、设置白名单和词包过滤。
+- 恢复备份先在副本上完成结构校验和归一化，再替换当前牌局；畸形备份返回 400 `INVALID_BACKUP`，不会改变原牌局、撤销栈、`rev` 或落盘文件。导入旧模式备份后按新 `teams` 清理会话与 SSE。
+- 启动读取到无法校验的持久化牌局时记录警告并创建全新对局，避免坏状态让所有状态接口持续 500。
 
 ## 14. 三队仿真
 
@@ -326,12 +338,13 @@ npm run test:e2e
 npm run simulate:triad -- --games=50000
 ```
 
-- `tests/engine.test.js`：18 项，经典规则、三队分布/轮转/出局/胜利、序列化、暂停计时和仿真回归。
-- `tests/server.test.js`：9 项，HTTP/SSE、防泄密、角色权限、PIN、改密踢人、重启恢复、限流、普通队员、多队伍 SSE 隔离和三队流程。
+- `tests/engine.test.js`：23 项，经典规则、三队分布/轮转/出局、出局队入口拦截、身份编辑校验、胜负与计时器恢复、计时快照重锚、自定义计时范围、序列化、暂停计时和仿真回归。
+- `tests/service.test.js`：6 项，退出登录/会话过期/撤销/恢复备份时的 SSE 与会话清理、过期在线状态清理、旧成员会话不可复活、计时到期自动换回合后撤销不会再次到期。
+- `tests/server.test.js`：11 项，HTTP/SSE、防泄密、角色权限、PIN、改密踢人、重启恢复、限流、普通队员、`viewerName` 广播、三队流程、畸形备份原子拒绝和超大 JSON 请求 413。
 - `tests/words.test.js`：6 项，词包与抽词。
-- 总计 33 项。测试使用系统临时目录，不碰正式配置和存档。
+- 总计 46 项。测试使用系统临时目录，不碰正式配置和存档。
 - E2E 七个隔离 context：控制台、投影、红/蓝/绿队长、两个普通队员；另开导航页检查 375/768/1024/1440。
-- E2E 检查 DOM 防泄密、真实点击、上报、声音调用、特效、PIN 改密、撤销、三队出局、模式切换、零页面错误、零 404/500，并生成展示截图。
+- E2E 检查 DOM 防泄密、真实点击、上报、投影与控制台本机声音分类、特效、PIN 改密、撤销后队员结果条清除、暂停收起过期确认条、调试页签首帧审计日志、队长卡牌无障碍名称与色盲辅助、经典/三队改底牌色板、三队出局、模式切换、零页面错误、零 404/500，并生成展示截图。
 
 本机 Node 18.14.2 的 `node --test` 对中文 TAP 有兼容问题，因此 `tools/run-tests.js` 逐文件直接执行标准 `node:test` 测试并汇总，单文件 60 秒超时。
 
@@ -342,13 +355,14 @@ npm run simulate:triad -- --games=50000
 3. 新 SSE 角色是否按角色 + 队伍缓存，权限失效是否发 `kicked`？
 4. 新动作是否走事务，错误时原状态和撤销栈是否不变？
 5. 三队轮转是否跳过出局队，经典两队结果是否保持不变？
-6. 盖回/撤销是否同步恢复出局状态、比分和 timer？
+6. 盖回/撤销是否同步恢复出局状态、比分和 timer，快照计时是否按剩余时间重锚？
 7. `timer.running` 与 `paused` 是否始终互斥？
 8. 前端是否只使用服务端下发的颜色，用户文本是否转义？
 9. SSE 重绘是否保护正在输入的表单？
 10. 新控件是否有动作、焦点态、键盘路径和移动触控尺寸？
 11. 新音效/特效是否对应公开信号，减少动态效果是否可用？
-12. 修改规则后是否重跑仿真、单元、HTTP 和多角色浏览器测试，并更新文档与截图？
+12. 替换 `game` 或改变 `teams` 的路径是否都会清理离开牌局的会话/SSE，撤销/导入备份后旧 Cookie 是否仍不可用？
+13. 修改规则后是否重跑仿真、单元、HTTP 和多角色浏览器测试，并更新文档与截图？
 
 ## 17. 已知边界
 

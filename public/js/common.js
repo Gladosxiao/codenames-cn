@@ -391,7 +391,17 @@
     if (opts.extraClass) el.classList.add(...opts.extraClass.split(/\s+/).filter(Boolean));
     el.dataset.index = String(card.index);
     el.setAttribute('role', 'button');
-    el.setAttribute('aria-label', `${word}${card.revealed && color ? '（已翻开：' + ROLE_META[color].short + '）' : ''}`);
+    let ariaRole = '';
+    if (color) {
+      if (view === 'captain' && viewerTeam) {
+        if (color === 'assassin') ariaRole = '刺客';
+        else if (color === 'neutral') ariaRole = '平民';
+        else ariaRole = color === viewerTeam ? '我方特工' : '对方特工';
+      } else {
+        ariaRole = ROLE_META[color].short;
+      }
+    }
+    el.setAttribute('aria-label', `${word}${ariaRole ? `，${ariaRole}` : ''}${card.revealed ? '，已翻开' : ''}`);
 
     // 顶栏：身份小标 + 色盲符号
     const top = document.createElement('div');
@@ -474,7 +484,13 @@
     if (showPalette && !card.revealed && onSetRole) {
       const pal = document.createElement('div');
       pal.className = 'card-mini-palette';
-      const items = [['red', '红'], ['blue', '蓝'], ['neutral', '民'], ['assassin', '刺']];
+      const items = [
+        ['red', '红'],
+        ['blue', '蓝'],
+        ...(opts.teamMode === 'triad' ? [['green', '绿']] : []),
+        ['neutral', '民'],
+        ['assassin', '刺']
+      ];
       for (const [r, label] of items) {
         const b = document.createElement('button');
         b.type = 'button';
@@ -527,6 +543,8 @@
     }
     const el = document.createElement('div');
     el.className = `toast toast-${type}`;
+    el.setAttribute('role', type === 'err' || type === 'warn' ? 'alert' : 'status');
+    el.setAttribute('aria-live', type === 'err' || type === 'warn' ? 'assertive' : 'polite');
     const span = document.createElement('span');
     span.textContent = String(msg);
     el.appendChild(span);

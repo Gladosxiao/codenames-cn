@@ -227,6 +227,52 @@ test('备份/撤销/重做通过 HTTP 端到端行为一致', async t => {
   assert.equal(u2.json.state.cards.map(c => c.word).join(','), oldWords);
 });
 
+test('畸形备份在替换或落盘之前被拒绝，旧牌局可继续且重启仍正常', async t => {
+  const rootDir = makeTempRoot(t);
+  const app = await startTestApp(t, { rootDir }, true);
+  const base = `http://127.0.0.1:${app.port}`;
+  const hc = await hostCookie(app);
+  const exported = await httpJson(base, '/api/host/backup', { cookie: hc });
+  assert.equal(exported.status, 200);
+  const before = await httpJson(base, '/api/host/bootstrap', { cookie: hc });
+  const savedWords = before.json.state.cards.map(c => c.word);
+  const savedRev = before.json.state.rev;
+
+  if (app.service.saveHandle) {
+    clearTimeout(app.service.saveHandle);
+    app.service.saveHandle = null;
+  }
+  app.service.saveNow();
+  const stateFile = path.join(rootDir, 'data', 'runtime', 'state.json');
+  const savedBefore = fs.readFileSync(stateFile, 'utf8');
+  const mutations = [
+    ['缺少 timer', backup => { delete backup.game.timer; }],
+    ['缺少卡牌 tags', backup => { delete backup.game.cards[0].tags; }],
+    ['经典模式写入绿队身份', backup => { backup.game.cards[0].role = 'green'; }]
+  ];
+  for (const [label, mutate] of mutations) {
+    const backup = JSON.parse(JSON.stringify(exported.json));
+    mutate(backup);
+    const res = await httpJson(base, '/api/host/restore', { method: 'POST', cookie: hc, body: { backup } });
+    assert.equal(res.status, 400, `${label}: ${res.raw}`);
+    assert.equal(res.json.code, 'INVALID_BACKUP');
+    const boot = await httpJson(base, '/api/host/bootstrap', { cookie: hc });
+    assert.equal(boot.status, 200, `${label} 被拒绝后状态接口仍应可用`);
+    assert.deepEqual(boot.json.state.cards.map(c => c.word), savedWords);
+    assert.equal(boot.json.state.rev, savedRev, `${label} 被拒绝后不得提交或递增 rev`);
+  }
+  await new Promise(resolve => setTimeout(resolve, 250));
+  assert.equal(fs.readFileSync(stateFile, 'utf8'), savedBefore, '被拒绝的备份不得写入持久化文件');
+
+  await app.stop();
+  const app2 = await startTestAppWithoutAutoStop(t, rootDir);
+  const hc2 = await hostCookie(app2);
+  const boot2 = await httpJson(`http://127.0.0.1:${app2.port}`, '/api/host/bootstrap', { cookie: hc2 });
+  assert.equal(boot2.status, 200);
+  assert.deepEqual(boot2.json.state.cards.map(c => c.word), savedWords);
+  await app2.stop();
+});
+
 test('持久化与重启恢复：牌局、计时与已登录队长会话跨重启保留', async t => {
   const rootDir = makeTempRoot(t);
   const app1 = await startTestApp(t, { rootDir }, true);
@@ -332,7 +378,9 @@ test('普通队员接入只见公开牌面，可在本队猜测阶段上报并�
   await postHost(app, hc, 'giveClue', { word: '队员上报测试', number: 2, force: true });
   const [redStream, blueStream] = await Promise.all([redSse, blueSse]);
   assert.equal(redStream.viewerTeam, 'red');
+  assert.equal(redStream.viewerName, '夜莺', '广播给队员的状态仍要保留其自己的行动代号');
   assert.equal(blueStream.viewerTeam, 'blue', '不同队伍队员 SSE 不得共用视图缓存');
+  assert.equal(blueStream.viewerName, '北斗');
   const wrongTurn = await httpJson(base, '/api/operative/guess', {
     method: 'POST', cookie: blue.cookie, body: { index: 0 }
   });
@@ -417,4 +465,18 @@ test('三队模式 HTTP 全流程：绿队 PIN、队员上报、刺客出局与�
   assert.deepEqual(classic.json.state.teams, ['red', 'blue']);
   assert.equal((await httpJson(base, '/api/captain/state', { cookie: green.cookie })).status, 401);
   assert.equal((await httpJson(base, '/api/operative/state', { cookie: op.cookie })).status, 401);
+});
+
+test('超大 JSON 请求返回可读的 413，而不是直接断开连接', async t => {
+  const app = await startTestApp(t);
+  const base = `http://127.0.0.1:${app.port}`;
+  const huge = await httpJson(base, '/api/host/login', {
+    method: 'POST',
+    body: { password: 'x'.repeat(300 * 1024) }
+  });
+  assert.equal(huge.status, 413, huge.raw);
+  assert.equal(huge.json.code, 'BODY_TOO_LARGE');
+  assert.match(huge.json.error, /256KB/);
+  const health = await httpJson(base, '/api/health');
+  assert.equal(health.status, 200, '拒绝超大请求后服务仍可正常响应');
 });

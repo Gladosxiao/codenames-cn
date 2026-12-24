@@ -146,6 +146,10 @@ async function main() {
     assert.equal(await host.page.locator('#greenPinPanel').isVisible(), false);
     assert.equal(await host.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await shot(host.page, '01-console-packs.png');
+    await host.page.click('.stab[data-tab="debug"]');
+    await host.page.locator('#auditList .audit-item').first().waitFor({ state: 'visible' });
+    assert.ok(await host.page.locator('#auditList .audit-item').count() > 0, '首次进入调试页签即应显示审计日志');
+    await host.page.click('.stab[data-tab="packs"]');
 
     step('3. 经典投影只渲染公开信息');
     await screen.page.goto(base + '/screen');
@@ -172,6 +176,13 @@ async function main() {
 
     const startTeam = app.service.game.turn;
     const activeCaptain = startTeam === 'red' ? red.page : blue.page;
+    const ownKeyCard = app.service.game.cards.find(card => card.role === startTeam);
+    const ownKeyLabel = await activeCaptain.locator(`#capBoard .cn-card[data-index="${ownKeyCard.index}"]`).getAttribute('aria-label');
+    assert.ok(ownKeyLabel.includes(ownKeyCard.word) && ownKeyLabel.includes('我方特工'), '队长卡牌的可访问名称应包含阵营');
+    await host.page.click('#btnQuickCb');
+    await activeCaptain.waitForFunction(() => document.querySelectorAll('#capBoard .card-cb').length === 25);
+    await host.page.click('#btnQuickCb');
+    await activeCaptain.waitForFunction(() => document.querySelectorAll('#capBoard .card-cb').length === 0);
     await joinOperative(operative.page, startTeam, '夜莺');
     await host.page.waitForFunction(() => document.getElementById('hdrRedCap').textContent.includes('在线') && document.getElementById('hdrBlueCap').textContent.includes('在线'));
     await host.page.click('#btnQuickOpReveal');
@@ -199,11 +210,14 @@ async function main() {
     assert.ok(await screen.page.evaluate(() => window.__playedSounds.includes('correct')));
     await shot(screen.page, '09-screen-operative-hit.png');
     await shot(operative.page, '10-operative-result.png');
+    await operative.page.locator('#opResult').waitFor({ state: 'visible' });
     assert.equal(await operative.page.locator('#opBoard .cn-card:not(.is-revealed).c-red, #opBoard .cn-card:not(.is-revealed).c-blue, #opBoard .cn-card:not(.is-revealed).c-green, #opBoard .cn-card:not(.is-revealed).c-assassin').count(), 0);
 
     step('6. 撤销、讨论标签、控制台翻牌与 Toast 撤销');
     await host.page.click('#btnUndo');
     await screen.page.waitForSelector(`#board .cn-card[data-index="${ownCard.index}"]:not(.is-revealed)`);
+    await operative.page.locator('#opResult').waitFor({ state: 'hidden' });
+    assert.equal((await operative.page.locator('#opResult').textContent()).trim(), '', '撤销后队员结果条应清空');
     const tagCard = app.service.game.cards.find(card => !card.revealed && card.index !== ownCard.index);
     await activeCaptain.click(`#capBoard .cn-card[data-index="${tagCard.index}"]`);
     await screen.page.waitForSelector(`#board .cn-card[data-index="${tagCard.index}"] .tag-pill`);
@@ -226,10 +240,17 @@ async function main() {
     await activeCaptain.click(`#capBoard .cn-card[data-index="${mobileTarget.index}"]`);
     await activeCaptain.locator('#confirmBar').waitFor({ state: 'visible' });
     assert.equal(await screen.page.locator(`#board .cn-card[data-index="${mobileTarget.index}"].is-revealed`).count(), 0);
+    await host.page.click('#btnTogglePause');
+    await activeCaptain.locator('#confirmBar').waitFor({ state: 'hidden', timeout: 6000 });
+    await host.page.click('#btnTogglePause');
+    await activeCaptain.locator('#ccGuess').waitFor({ state: 'visible' });
+    await activeCaptain.click(`#capBoard .cn-card[data-index="${mobileTarget.index}"]`);
+    await activeCaptain.locator('#confirmBar').waitFor({ state: 'visible' });
     await activeCaptain.click('#btnConfirmReveal');
     await screen.page.waitForSelector(`#board .cn-card[data-index="${mobileTarget.index}"].is-revealed`);
     await host.page.click('#btnQuickCapReveal');
     await host.page.click('[data-bmode="editRole"]');
+    assert.equal(await host.page.locator('#hostBoard .mp-green').count(), 0, '经典模式改色不提供绿队身份');
     const editCard = app.service.game.cards.find(card => !card.revealed);
     await host.page.click(`.cn-card[data-index="${editCard.index}"] .mp-assassin`);
     await host.page.waitForTimeout(250);
@@ -261,25 +282,35 @@ async function main() {
     await host.page.fill('#hostClueNum', '2');
     await host.page.click('#btnHostClueSubmit');
     const neutral = app.service.game.cards.find(card => !card.revealed && card.role === 'neutral');
+    await host.page.evaluate(() => {
+      window.__hostSounds = [];
+      CN.SoundFX.onPlay(name => window.__hostSounds.push(name));
+    });
     await host.page.click(`#hostBoard .cn-card[data-index="${neutral.index}"]`);
     await screen.page.locator('#outcomeFx.fx-neutral.is-active').waitFor({ state: 'visible' });
     assert.ok(await screen.page.evaluate(() => window.__playedSounds.includes('neutral')));
+    await host.page.waitForFunction(() => window.__hostSounds.includes('neutral'));
     await screen.page.waitForTimeout(1100);
     const turnAfterNeutral = app.service.game.turn;
     await host.page.fill('#hostClueWord', '对方测试');
     await host.page.click('#btnHostClueSubmit');
     const opponent = app.service.game.cards.find(card => !card.revealed && ['red', 'blue'].includes(card.role) && card.role !== turnAfterNeutral);
+    await host.page.evaluate(() => { window.__hostSounds = []; });
     await host.page.click(`#hostBoard .cn-card[data-index="${opponent.index}"]`);
     await screen.page.locator('#outcomeFx.fx-enemy.is-active').waitFor({ state: 'visible' });
     assert.ok(await screen.page.evaluate(() => window.__playedSounds.includes('wrong')));
+    await host.page.waitForFunction(() => window.__hostSounds.includes('wrong'));
+    assert.equal(await host.page.evaluate(() => window.__hostSounds.includes('correct')), false, '控制台翻对方牌不应播放己方命中音');
     await screen.page.waitForTimeout(1100);
     await host.page.fill('#hostClueWord', '终局线索');
     await host.page.click('#btnHostClueSubmit');
     const assassin = app.service.game.cards.find(card => card.role === 'assassin');
     const assassinActor = app.service.game.turn;
+    await host.page.evaluate(() => { window.__hostSounds = []; });
     await host.page.click(`#hostBoard .cn-card[data-index="${assassin.index}"]`);
     await screen.page.waitForSelector('.clue-banner.is-over');
     await screen.page.locator('#outcomeFx.fx-assassin.is-active').waitFor({ state: 'visible' });
+    await host.page.waitForFunction(() => window.__hostSounds.includes('assassin'));
     const assassinDetail = await screen.page.locator('#fxDetail').textContent();
     assert.ok(assassinDetail.includes(teamName(assassinActor)) && assassinDetail.includes(assassin.word));
     assert.equal(await screen.page.locator('#board .cn-card.c-red, #board .cn-card.c-blue, #board .cn-card.c-neutral, #board .cn-card.c-assassin').count(), 25);
@@ -310,6 +341,9 @@ async function main() {
     assert.equal(newRoundClues.includes('对方测试') || newRoundClues.includes('终局线索'), false, '新局不得混入旧局最近线索');
     assert.deepEqual(app.service.game.teams, ['red', 'blue', 'green']);
     assert.equal(app.service.game.cards.filter(card => card.role === 'neutral').length, 2);
+    await host.page.click('[data-bmode="editRole"]');
+    assert.equal(await host.page.locator('#hostBoard .mp-green').count(), 25, '三队模式每张未翻牌都应提供绿队改色按钮');
+    await host.page.click('[data-bmode="reveal"]');
     await green.page.goto(`${base}/captain?team=green`);
     await green.page.locator('#loginView').waitFor({ state: 'visible' });
     assert.equal(await green.page.locator('#pickGreen').isVisible(), true);

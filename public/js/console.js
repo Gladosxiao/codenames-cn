@@ -122,6 +122,7 @@
     document.querySelectorAll('.stab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
     document.querySelectorAll('[data-pane]').forEach(p => p.classList.toggle('hidden', p.dataset.pane !== tab));
     try { sessionStorage.setItem('cn_console_tab', tab); } catch { /* ignore */ }
+    if (tab === 'debug' && state) renderAudit(state);
   }
 
   function setBoardMode(mode) {
@@ -131,7 +132,7 @@
     const hints = {
       reveal: '单击未翻卡直接翻开；误翻点左上角「撤销」',
       tag: '单击卡牌切换所选队伍的讨论标记（不翻牌）',
-      editRole: '调试模式：点卡牌底部的 红/蓝/民/刺 小按钮直接改身份',
+      editRole: '调试模式：点卡牌底部的身份按钮直接改底牌（三队模式包含绿队）',
       unreveal: '调试模式：单击已翻开的卡牌将其盖回（误判结算可自动恢复进行态）'
     };
     $('boardModeHint').textContent = hints[mode] || '';
@@ -417,9 +418,10 @@
     const frag = document.createDocumentFragment();
     for (const c of state.cards) {
       const extra = [];
-      if (bmode === 'unreveal' && !c.revealed) extra.push('is-selected');
+      if (bmode === 'unreveal' && c.revealed) extra.push('is-selected');
       const el = CN.buildCard(c, {
         view: 'host',
+        teamMode: state.teamMode,
         colorblind: Boolean(state.settings.colorblind),
         shortRoleBadge: bmode === 'editRole',
         extraClass: extra.join(' '),
@@ -487,9 +489,17 @@
 
   function playLocalRevealSound(res) {
     CN.SoundFX.play('flip');
-    if (res.outcome === 'assassin') setTimeout(() => CN.SoundFX.play('assassin'), 120);
-    else if (res.outcome === 'win') setTimeout(() => CN.SoundFX.play('win'), 150);
-    else if (res.card && res.card.role === state.turn) CN.SoundFX.play('correct');
+    const signal = res.state && res.state.lastSignal;
+    if (signal && signal.kind === 'reveal') {
+      if (signal.color === 'neutral') CN.SoundFX.play('neutral');
+      else if (signal.color === signal.team) CN.SoundFX.play('correct');
+      else CN.SoundFX.play('wrong');
+    } else if ((signal && signal.kind === 'assassin') ||
+               res.outcome === 'assassin' || res.outcome === 'assassin-eliminated') {
+      CN.SoundFX.play('assassin');
+    } else if (res.outcome === 'win') {
+      CN.SoundFX.play('win');
+    }
   }
 
   function renderFeed(s) {
@@ -1080,6 +1090,7 @@
     await doAction('setNotice', { text: '' });
   });
   $('noticeInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnSendNotice').click(); });
+  $('noticeInput').addEventListener('input', () => { dirty.notice = true; });
 
   // 备份恢复
   $('btnDownloadBackup').setAttribute('href', `${B}/api/host/backup`);

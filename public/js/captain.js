@@ -274,7 +274,10 @@
       $('waitingTitle').textContent = `等待${t}队长发线索…`;
     }
 
-    $('keyModeLabel').textContent = s.settings.captainSeesAllKey === false ? '（仅本队底牌+已翻牌）' : '（完整底牌 · 双方队长共用密钥）';
+    const captainKeyLabel = s.settings.captainSeesAllKey === false
+      ? '（仅本队底牌+已翻牌）'
+      : ((s.teams || []).includes('green') ? '（完整底牌 · 三队队长共用密钥）' : '（完整底牌 · 双方队长共用密钥）');
+    $('keyModeLabel').textContent = captainKeyLabel;
     $('tagHintText').textContent = s.settings.allowCaptainTag
       ? '点卡牌 = 切换本队讨论标记，队员在投影上同步可见'
       : '主持人已关闭手机讨论标记功能';
@@ -290,7 +293,7 @@
         view: 'captain',
         viewerTeam: team,
         phase: s.phase,
-        colorblind: false,
+        colorblind: Boolean(s.settings.colorblind),
         extraClass: extra.join(' '),
         onClick: card => handleCardTap(card)
       });
@@ -512,7 +515,8 @@
   function hideConfirmBarIfStale(s) {
     if (pendingRevealIndex === null) return;
     const card = s.cards[pendingRevealIndex];
-    if (!card || card.revealed || s.turn !== team || s.turnStage !== 'guess' || !s.settings.allowCaptainReveal) {
+    if (!card || card.revealed || s.phase !== 'playing' || s.paused ||
+        s.turn !== team || s.turnStage !== 'guess' || !s.settings.allowCaptainReveal) {
       hideConfirmBar();
     }
   }
@@ -537,6 +541,7 @@
     } catch (err) {
       if (err.status === 401) return showLogin('登录已失效，请重新输入 PIN。');
       CN.toast(err.message, 'err');
+      hideConfirmBar();
     } finally {
       actionBusy = false;
       $('btnConfirmReveal').disabled = false;
@@ -582,6 +587,13 @@
     if (!state) return;
     const items = (state.history || []).slice(-25).reverse();
     const soundPref = (() => { try { return localStorage.getItem('cn_cap_sound') !== '0'; } catch { return true; } })();
+    const isTriad = (state.teams || []).includes('green');
+    const assassinRule = isTriad
+      ? '• 三队同场：翻到刺客只淘汰当前队，其余两队继续；盖回刺客牌可恢复资格。<br>'
+      : '• 刺客被翻开立即输；帮对方翻完对方的最后一张词，对方照样赢。<br>';
+    const keyRule = isTriad
+      ? '• 三位队长看到的是同一张完整密钥卡（三队自定义规则）。'
+      : '• 两位队长看到的是同一张完整密钥卡（经典规则）。';
 
     const backdrop = document.createElement('div');
     backdrop.className = 'sheet-backdrop';
@@ -599,8 +611,9 @@
               • 线索 = 一个词 + 一个数字，不能与场上未翻开的词完全相同。<br>
               • 队员默认有「数字 + 1」次猜测上限（后台可改），至少猜 1 个。<br>
               • 猜中己方词可继续猜；翻到平民或对方特工立即结束回合。<br>
-              • 刺客被翻开立即输；帮对方翻完对方的最后一张词，对方照样赢。<br>
-              • 两位队长看到的是同一张完整密钥卡（经典规则）。
+              ${assassinRule}
+              • 任意一队找出全部己方特工即获胜；对方误翻最后一张也算。<br>
+              ${keyRule}
             </div>
           </div>
           <div class="panel" style="box-shadow:none">

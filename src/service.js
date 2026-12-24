@@ -54,6 +54,7 @@ class GameService extends EventEmitter {
     this.startedAt = Date.now();
 
     this.loadInitialState();
+    this.pruneSessionsOutsideCurrentTeams();
     this.sessions.forEach(s => {
       s.lastSeenAt = Math.min(s.lastSeenAt || Date.now(), Date.now());
     });
@@ -70,37 +71,45 @@ class GameService extends EventEmitter {
         console.warn(`[状态] 读取存档失败，将开新局：${err.message}`);
       }
     }
-    if (loaded && loaded.game && Array.isArray(loaded.game.cards) && loaded.game.cards.length === 25) {
-      this.game = loaded.game;
-      engine.normalizeGameTeams(this.game);
-      this.game.settings = engine.sanitizeSettingsPatch({ ...engine.DEFAULT_SETTINGS }, this.game.settings || {});
-      this.game.packMix = this.wordBank.cleanPackMix(this.game.packMix || this.wordBank.defaultPackMix());
-      this.game.bannedWords = Array.isArray(this.game.bannedWords) ? this.game.bannedWords : [];
-      this.game.rev = Number(this.game.rev) || 1;
-      this.game.seq = Number(this.game.seq) || 1;
-      this.undoStack = Array.isArray(loaded.undoStack) ? loaded.undoStack.slice(-30) : [];
-      this.redoStack = Array.isArray(loaded.redoStack) ? loaded.redoStack.slice(-30) : [];
-      if (Array.isArray(loaded.sessions)) {
-        for (const s of loaded.sessions) {
-          if (s && s.token && isTeam(s.team)) {
-            if (!s.createdAt) s.createdAt = Date.now();
-            if (!s.role) s.role = 'captain';
-            this.sessions.set(s.token, s);
+    if (loaded && loaded.game) {
+      let restored = null;
+      try {
+        restored = this.normalizeImportedGame(loaded.game);
+      } catch (err) {
+        console.warn(`[状态] 存档内容无效，将开新局：${err.message}`);
+      }
+      if (restored) {
+        this.game = restored;
+        this.game.rev = Number(this.game.rev) || 1;
+        this.game.seq = Number(this.game.seq) || 1;
+        this.undoStack = Array.isArray(loaded.undoStack)
+          ? loaded.undoStack.filter(e => e && e.snapshot && typeof e.snapshot === 'object').slice(-30)
+          : [];
+        this.redoStack = Array.isArray(loaded.redoStack)
+          ? loaded.redoStack.filter(e => e && e.snapshot && typeof e.snapshot === 'object').slice(-30)
+          : [];
+        if (Array.isArray(loaded.sessions)) {
+          for (const s of loaded.sessions) {
+            if (s && s.token && isTeam(s.team)) {
+              if (!s.createdAt) s.createdAt = Date.now();
+              if (!s.role) s.role = 'captain';
+              this.sessions.set(s.token, s);
+            }
           }
         }
+        // 停机期间到期的计时器安静结算为超时（不在恢复时突然自动换队）
+        const t = this.game.timer;
+        if (t && t.running && t.endsAt && t.endsAt <= Date.now()) {
+          t.running = false;
+          t.endsAt = null;
+          t.remainingMs = 0;
+          t.timedOut = true;
+          engine.pushAudit(this.game, '服务器恢复时发现计时器已在停机期间到期', 'system');
+        }
+        engine.pushAudit(this.game, '服务器启动：已恢复上次持久化对局', 'system');
+        console.log(`[状态] 已恢复存档（第 ${this.game.round} 局，rev=${this.game.rev}）`);
+        return;
       }
-      // 停机期间到期的计时器安静结算为超时（不在恢复时突然自动换队）
-      const t = this.game.timer;
-      if (t && t.running && t.endsAt && t.endsAt <= Date.now()) {
-        t.running = false;
-        t.endsAt = null;
-        t.remainingMs = 0;
-        t.timedOut = true;
-        engine.pushAudit(this.game, '服务器恢复时发现计时器已在停机期间到期', 'system');
-      }
-      engine.pushAudit(this.game, '服务器启动：已恢复上次持久化对局', 'system');
-      console.log(`[状态] 已恢复存档（第 ${this.game.round} 局，rev=${this.game.rev}）`);
-      return;
     }
 
     this.startFreshGame('fresh', {}, 'system', false);
@@ -153,17 +162,22 @@ class GameService extends EventEmitter {
       this.pushUndoSnapshot(`开局（${mode}）`, actor);
     }
     this.game = candidate;
+    this.redoStack = [];
+    this.afterCommit(actor, recordUndo);
+    return candidate;
+  }
+
+  pruneSessionsOutsideCurrentTeams() {
+    const activeTeams = new Set(this.game.teams || ['red', 'blue']);
     const removedTokens = [];
     for (const [token, session] of this.sessions) {
-      if (!(candidate.teams || ['red', 'blue']).includes(session.team)) {
+      if (!activeTeams.has(session.team)) {
         this.sessions.delete(token);
         removedTokens.push(token);
       }
     }
-    this.closeSseForSessionTokens(removedTokens);
-    this.redoStack = [];
-    this.afterCommit(actor, recordUndo);
-    return candidate;
+    if (removedTokens.length) this.closeSseForSessionTokens(removedTokens);
+    return removedTokens.length;
   }
 
   pushUndoSnapshot(label, actor) {
@@ -190,6 +204,8 @@ class GameService extends EventEmitter {
   afterCommit(actor, touchUndoMeta) {
     void actor;
     void touchUndoMeta;
+    // 开新局、撤销/重做和导入存档都可能改变当前牌局的 teams；离开牌局的移动端会话必须永久吊销。
+    this.pruneSessionsOutsideCurrentTeams();
     this.syncTimer();
     this.scheduleSave();
     this.scheduleBroadcast();
@@ -255,6 +271,112 @@ class GameService extends EventEmitter {
 
   saveConfigNow() {
     saveConfig(this.config, this.configFile);
+  }
+
+  normalizeImportedGame(rawGame) {
+    const invalid = message => {
+      throw new GameError(`存档格式不正确：${message}`, 400, 'INVALID_BACKUP');
+    };
+    if (!rawGame || typeof rawGame !== 'object' || Array.isArray(rawGame) ||
+        !Array.isArray(rawGame.cards) || rawGame.cards.length !== 25) {
+      invalid('缺少 25 张卡牌的 game 对象');
+    }
+    const draft = clone(rawGame);
+    engine.normalizeGameTeams(draft);
+    draft.settings = engine.sanitizeSettingsPatch({ ...engine.DEFAULT_SETTINGS }, draft.settings || {});
+    const teams = draft.teams;
+    const validRole = role => teams.includes(role) || role === 'neutral' || role === 'assassin';
+
+    if (!['playing', 'over'].includes(draft.phase)) invalid('phase 必须是 playing 或 over');
+    if (!teams.includes(draft.turn)) invalid('turn 不是当前牌局的队伍');
+    if (!teams.includes(draft.startingTeam)) invalid('startingTeam 不是当前牌局的队伍');
+    if (!['clue', 'guess'].includes(draft.turnStage)) invalid('turnStage 必须是 clue 或 guess');
+    if (draft.phase === 'playing' && draft.eliminatedTeams.includes(draft.turn)) invalid('行动队伍已经出局');
+    if (!draft.initialCounts || typeof draft.initialCounts !== 'object' || Array.isArray(draft.initialCounts)) {
+      invalid('缺少 initialCounts');
+    }
+    for (const team of teams) {
+      const n = draft.initialCounts[team];
+      if (!Number.isInteger(n) || n < 0 || n > 25) invalid('initialCounts 队伍计数非法');
+    }
+
+    const seenWords = new Set();
+    for (let i = 0; i < draft.cards.length; i += 1) {
+      const c = draft.cards[i];
+      if (!c || typeof c !== 'object' || Array.isArray(c)) invalid(`第 ${i + 1} 张卡牌格式错误`);
+      if (c.index !== i) invalid(`第 ${i + 1} 张卡牌 index 不连续`);
+      if (typeof c.word !== 'string' || !c.word.trim()) invalid(`第 ${i + 1} 张卡牌缺少词语`);
+      const key = c.word.trim().toLowerCase();
+      if (seenWords.has(key)) invalid(`卡牌词语重复：${c.word}`);
+      seenWords.add(key);
+      if (!engine.ROLES.includes(c.role) || !validRole(c.role)) invalid(`第 ${i + 1} 张卡牌身份不适用于当前模式`);
+      if (typeof c.revealed !== 'boolean') invalid(`第 ${i + 1} 张卡牌缺少 revealed 状态`);
+      if (!Array.isArray(c.tags) || c.tags.some(tag => !teams.includes(tag))) {
+        invalid(`第 ${i + 1} 张卡牌标签格式错误`);
+      }
+      c.revealedAt = c.revealedAt == null ? null : Number(c.revealedAt);
+      if (c.revealedAt !== null && !Number.isFinite(c.revealedAt)) invalid(`第 ${i + 1} 张卡牌揭示时间非法`);
+      c.revealedBy = c.revealedBy == null ? null : String(c.revealedBy);
+    }
+
+    const timer = draft.timer;
+    if (!timer || typeof timer !== 'object' || Array.isArray(timer)) invalid('缺少计时器 timer');
+    if (!Number.isFinite(timer.durationSec) || timer.durationSec <= 0) invalid('timer.durationSec 非法');
+    if (!Number.isFinite(timer.remainingMs) || timer.remainingMs < 0) invalid('timer.remainingMs 非法');
+    if (typeof timer.running !== 'boolean' || typeof timer.timedOut !== 'boolean') invalid('timer 状态非法');
+    if (timer.running && (!Number.isFinite(timer.endsAt) || timer.endsAt <= 0)) invalid('运行中的计时器缺少 endsAt');
+    if (timer.endsAt != null && !Number.isFinite(timer.endsAt)) invalid('timer.endsAt 非法');
+    if (typeof draft.paused !== 'boolean') invalid('paused 必须是布尔值');
+    if (draft.paused && timer.running) invalid('暂停状态与运行中的计时器冲突');
+    draft.resumeTimerOnUnpause = Boolean(draft.resumeTimerOnUnpause);
+    draft.timerResumeAfterOver = Boolean(draft.timerResumeAfterOver);
+
+    if (draft.phase === 'over') {
+      if (!teams.includes(draft.winner) || draft.eliminatedTeams.includes(draft.winner)) invalid('结算胜者不合法');
+      if (!['allFound', 'assassin', 'survival', 'manual'].includes(draft.winReason)) invalid('结算原因不合法');
+    } else if (draft.winner != null) {
+      invalid('进行中的牌局不应有 winner');
+    }
+    if (draft.elimination != null) {
+      const e = draft.elimination;
+      if (!e || typeof e !== 'object' || !teams.includes(e.team) ||
+          !Number.isInteger(e.index) || e.index < 0 || e.index >= 25) {
+        invalid('elimination 格式错误');
+      }
+    }
+    if (draft.clue != null) {
+      const c = draft.clue;
+      if (!c || typeof c !== 'object' || typeof c.word !== 'string' || !teams.includes(c.team) ||
+          !Number.isFinite(c.number) || typeof c.unlimited !== 'boolean') {
+        invalid('clue 格式错误');
+      }
+    }
+    if (!Number.isInteger(draft.guessesMade) || draft.guessesMade < 0) invalid('guessesMade 非法');
+    if (draft.maxGuesses !== null && (!Number.isInteger(draft.maxGuesses) || draft.maxGuesses < 0)) {
+      invalid('maxGuesses 非法');
+    }
+    if (draft.lastRevealedIndex != null &&
+        (!Number.isInteger(draft.lastRevealedIndex) || draft.lastRevealedIndex < 0 || draft.lastRevealedIndex >= 25)) {
+      invalid('lastRevealedIndex 非法');
+    }
+
+    draft.round = Number.isInteger(draft.round) && draft.round >= 1 ? draft.round : 1;
+    draft.gamesFinished = Number.isInteger(draft.gamesFinished) && draft.gamesFinished >= 0 ? draft.gamesFinished : 0;
+    draft.scoreRecorded = Boolean(draft.scoreRecorded);
+    draft.lastAwardedWinner = teams.includes(draft.lastAwardedWinner) ? draft.lastAwardedWinner : null;
+    draft.history = Array.isArray(draft.history) ? draft.history : [];
+    draft.auditLog = Array.isArray(draft.auditLog) ? draft.auditLog : [];
+    draft.bannedWords = Array.isArray(draft.bannedWords)
+      ? draft.bannedWords.map(x => String(x).trim()).filter(Boolean).slice(0, 2000)
+      : [];
+    draft.packStats = Array.isArray(draft.packStats) ? draft.packStats : [];
+    draft.packMix = this.wordBank.cleanPackMix(draft.packMix || this.wordBank.defaultPackMix());
+    draft.notice = String(draft.notice || '');
+    draft.version = 1;
+    if (!draft.lastSignal || typeof draft.lastSignal !== 'object' || Array.isArray(draft.lastSignal)) {
+      draft.lastSignal = { seq: Number(draft.seq) || 0, kind: 'init', ts: Date.now() };
+    }
+    return draft;
   }
 
   // ---------------- 会话与权限 ----------------
@@ -331,6 +453,7 @@ class GameService extends EventEmitter {
   logoutCaptain(token) {
     const s = token ? this.sessions.get(token) : null;
     if (token) this.sessions.delete(token);
+    if (token) this.closeSseForSessionTokens([token]);
     if (s) {
       engine.pushAudit(this.game, `${teamLabel(s.team)}${s.role === 'operative' ? `队员 ${s.displayName || ''}` : '队长'}主动退出登录`, 'auth');
       this.scheduleBroadcast();
@@ -372,6 +495,9 @@ class GameService extends EventEmitter {
       throw new GameError('队员接入已失效，请重新选择队伍', 401, 'OPERATIVE_AUTH_REQUIRED');
     }
     if (type !== 'guess') throw new GameError(`未知的队员操作：${type}`, 404, 'UNKNOWN_ACTION');
+    if ((this.game.eliminatedTeams || []).includes(session.team)) {
+      throw new GameError(`${teamLabel(session.team)}已在本局出局，请等待下一局`, 403, 'TEAM_ELIMINATED');
+    }
     if (this.game.paused) throw new GameError('游戏暂停中，请等待主持人继续', 409, 'PAUSED');
     if (this.game.phase !== 'playing') throw new GameError('本局已结束，请等待下一局', 409, 'GAME_OVER');
     if (this.game.turn !== session.team) throw new GameError('还没轮到你们队伍上报', 403, 'NOT_YOUR_TURN');
@@ -420,6 +546,7 @@ class GameService extends EventEmitter {
 
   getPresence() {
     const now = Date.now();
+    this.pruneInvalidSseClients();
     const result = {};
     for (const team of this.game.teams || ['red', 'blue']) {
       result[team] = { devices: 0, online: false, ips: [], sessions: 0, lastSeenAgoSec: null, operatives: 0 };
@@ -432,7 +559,9 @@ class GameService extends EventEmitter {
       }
       if (c.kind === 'operative' && result[c.team]) result[c.team].operatives += 1;
     }
-    for (const s of this.sessions.values()) {
+    for (const token of [...this.sessions.keys()]) {
+      const s = this.getSession(token);
+      if (!s) continue;
       const r = result[s.team];
       if (!r || s.role === 'operative') continue;
       r.sessions += 1;
@@ -513,21 +642,41 @@ class GameService extends EventEmitter {
     if (this.broadcastHandle.unref) this.broadcastHandle.unref();
   }
 
+  isSseSessionAuthorized(client) {
+    if (client.kind !== 'captain' && client.kind !== 'operative') return true;
+    const session = this.getSession(client.sessionToken);
+    const role = session && (session.role || 'captain');
+    return Boolean(session && role === client.kind && session.team === client.team &&
+      (this.game.teams || ['red', 'blue']).includes(client.team));
+  }
+
+  pruneInvalidSseClients() {
+    const invalidTokens = new Set();
+    for (const c of [...this.sseClients.values()]) {
+      if (!this.isSseSessionAuthorized(c)) invalidTokens.add(c.sessionToken || '');
+    }
+    if (invalidTokens.size) this.closeSseForSessionTokens([...invalidTokens]);
+  }
+
   broadcastNow() {
     if (this.broadcastHandle) {
       clearTimeout(this.broadcastHandle);
       this.broadcastHandle = null;
     }
+    // 广播前重新核对会话：已过期或已离开当前模式的连接不得再收到密钥快照。
+    this.pruneInvalidSseClients();
     const cache = {};
-    const getPayload = (kind, team) => {
-      const key = (kind === 'captain' || kind === 'operative') ? `${kind}:${team}` : kind;
-      if (!cache[key]) cache[key] = JSON.stringify(this.serializeFor(kind, team));
+    const getPayload = (kind, team, viewerName) => {
+      const key = kind === 'operative'
+        ? `${kind}:${team}:${viewerName || ''}`
+        : kind === 'captain' ? `${kind}:${team}` : kind;
+      if (!cache[key]) cache[key] = JSON.stringify(this.serializeFor(kind, team, kind === 'operative' ? viewerName : ''));
       return cache[key];
     };
 
     for (const [id, c] of [...this.sseClients]) {
       try {
-        const data = getPayload(c.kind, c.team);
+        const data = getPayload(c.kind, c.team, c.viewerName || '');
         const ok = c.res.write(`event: state\nid: ${this.game.rev}\ndata: ${data}\n\n`);
         c.lastSentAt = Date.now();
         if (ok === false) {
@@ -539,13 +688,13 @@ class GameService extends EventEmitter {
     }
   }
 
-  addSseClient({ res, kind, team = null, sessionToken = null, ip = '' }) {
+  addSseClient({ res, kind, team = null, sessionToken = null, viewerName = '', ip = '' }) {
     const id = randomHex(8);
-    const client = { id, res, kind, team, sessionToken, ip, connectedAt: Date.now(), lastSentAt: 0 };
+    const client = { id, res, kind, team, sessionToken, viewerName, ip, connectedAt: Date.now(), lastSentAt: 0 };
     this.sseClients.set(id, client);
 
     const sendOne = () => {
-      const payload = JSON.stringify(this.serializeFor(kind, team));
+      const payload = JSON.stringify(this.serializeFor(kind, team, viewerName));
       res.write(`event: state\nid: ${this.game.rev}\ndata: ${payload}\n\n`);
     };
     try {
@@ -556,9 +705,15 @@ class GameService extends EventEmitter {
     }
 
     client.heartbeat = setInterval(() => {
+      if ((kind === 'captain' || kind === 'operative') && sessionToken) {
+        if (!this.isSseSessionAuthorized(client)) {
+          this.closeSseForSessionTokens([sessionToken]);
+          return;
+        }
+        this.touchSession(sessionToken);
+      }
       try {
         res.write(`: ping ${Date.now()}\n\n`);
-        if ((kind === 'captain' || kind === 'operative') && sessionToken) this.touchSession(sessionToken);
       } catch {
         this.removeSseClient(id);
       }
@@ -600,6 +755,10 @@ class GameService extends EventEmitter {
   captainAction(session, type, params = {}) {
     if (!session) throw new GameError('请先输入队长密码解锁权限', 401, 'AUTH_REQUIRED');
     const team = session.team;
+    if (['clue', 'reveal', 'tag', 'endTurn'].includes(type) &&
+        (this.game.eliminatedTeams || []).includes(team)) {
+      throw new GameError(`${teamLabel(team)}已在本局出局，请等待下一局`, 403, 'TEAM_ELIMINATED');
+    }
 
     if (type === 'clue') {
       this.assertCaptainCanAct(session, 'clue');
@@ -863,20 +1022,21 @@ class GameService extends EventEmitter {
 
       case 'restoreBackup': {
         const b = params.backup;
-        if (!b || typeof b !== 'object' || !b.game || !Array.isArray(b.game.cards) || b.game.cards.length !== 25) {
-          throw new GameError('存档格式不正确（缺少 25 张卡牌的 game 对象）');
+        if (!b || typeof b !== 'object' || !b.game) {
+          throw new GameError('存档格式不正确（缺少 25 张卡牌的 game 对象）', 400, 'INVALID_BACKUP');
         }
-        const draft = clone(b.game);
-        engine.normalizeGameTeams(draft);
-        draft.settings = engine.sanitizeSettingsPatch({ ...engine.DEFAULT_SETTINGS }, draft.settings || {});
-        draft.packMix = this.wordBank.cleanPackMix(draft.packMix || this.wordBank.defaultPackMix());
-        draft.history = Array.isArray(draft.history) ? draft.history : [];
-        draft.auditLog = Array.isArray(draft.auditLog) ? draft.auditLog : [];
+        // 先完整校验并在副本上准备状态；校验失败不得替换当前牌局或写入坏存档。
+        const draft = this.normalizeImportedGame(b.game);
         draft.rev = (Number(this.game.rev) || 0) + 1;
         draft.seq = Number(draft.seq) || 1;
+        let exportedAt = '未知时间';
+        if (b.exportedAt) {
+          const exportedDate = new Date(b.exportedAt);
+          if (Number.isFinite(exportedDate.getTime())) exportedAt = exportedDate.toISOString();
+        }
         this.pushUndoSnapshot('导入存档前的状态', 'host');
         engine.pushHistory(draft, 'system', '裁判从备份文件恢复了对局', 'host');
-        engine.pushAudit(draft, `导入备份存档（导出于 ${b.exportedAt ? new Date(b.exportedAt).toISOString() : '未知时间'}）`, 'host');
+        engine.pushAudit(draft, `导入备份存档（导出于 ${exportedAt}）`, 'host');
         engine.emitSignal(draft, 'resume', {});
         this.game = draft;
         this.redoStack = [];

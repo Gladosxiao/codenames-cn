@@ -13,6 +13,7 @@
   let pendingIndex = null;
   let busy = false;
   let lastProbeAt = 0;
+  let resultMarker = null;
 
   const teamName = id => id === 'red' ? '红队' : id === 'blue' ? '蓝队' : '绿队';
 
@@ -33,6 +34,7 @@
     viewerName = '';
     lastRev = -1;
     pendingIndex = null;
+    hideResult();
     $('opBoard').replaceChildren();
     $('opMainView').classList.add('hidden');
     $('opJoinView').classList.remove('hidden');
@@ -47,6 +49,7 @@
     joinTeam = team;
     viewerName = s.viewerName || viewerName;
     lastRev = -1;
+    hideResult();
     $('opJoinView').classList.add('hidden');
     $('opMainView').classList.remove('hidden');
     applyState(s);
@@ -95,6 +98,10 @@
     state = s;
     team = s.viewerTeam || team;
     viewerName = s.viewerName || viewerName;
+    if (resultMarker && (s.round !== resultMarker.round ||
+        !s.cards[resultMarker.index] || !s.cards[resultMarker.index].revealed)) {
+      hideResult();
+    }
     renderHeader();
     renderClue();
     renderScores();
@@ -192,8 +199,16 @@
     if (state) renderBoard();
   }
 
+  function hideResult() {
+    resultMarker = null;
+    const box = $('opResult');
+    box.classList.add('hidden');
+    box.textContent = '';
+  }
+
   function showResult(res) {
     const card = res.card;
+    resultMarker = { round: state.round, index: card.index };
     const box = $('opResult');
     const own = card.color === team || card.role === team;
     const color = card.color || card.role;

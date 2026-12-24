@@ -11,7 +11,8 @@ function makeGame(opts = {}) {
     words,
     settings: { ...engine.DEFAULT_SETTINGS, ...(opts.settings || {}) },
     explicitStartTeam: opts.startTeam || 'red',
-    seed: opts.seed || 'test-seed-1'
+    seed: opts.seed || 'test-seed-1',
+    now: opts.now !== undefined ? opts.now : Date.now()
   });
 }
 
@@ -252,9 +253,9 @@ test('标签权限：红蓝标签互不误删；开关关闭后队长不能打�
 });
 
 test('暂停冻结计时并阻止队长操作；恢复继续计时；running 与 paused 互斥', () => {
-  const now = Date.now();
-  const g = makeGame({ settings: { timerSeconds: 60, autoStartTimerOnClue: true } });
-  forceClue(g, '计时测试', 2);
+  const now = 1700000000000;
+  const g = makeGame({ settings: { timerSeconds: 60, autoStartTimerOnClue: true }, now });
+  engine.giveClue(g, { word: '计时测试', number: 2, team: 'red' }, 'host', now);
   assert.equal(g.timer.running, true);
   assert.ok(g.timer.endsAt > now);
 
@@ -297,6 +298,20 @@ test('计时到期：默认只提醒；开启 timerAutoEndTurn 时猜牌阶段�
   assert.equal(g3.timer.running, true);
   assert.equal(engine.expireTimerIfNeeded(g3, g3.timer.endsAt), true);
   assert.equal(g3.turn, 'red');
+});
+
+test('自定义启动秒数只作用于当前计时，重置把默认时长夹回 5～3600 秒', () => {
+  const g = makeGame({ settings: { timerSeconds: 60 } });
+  engine.setTimer(g, { action: 'start', seconds: 1 }, 1000);
+  assert.equal(g.timer.durationSec, 1);
+  assert.equal(g.timer.running, true);
+  assert.equal(g.settings.timerSeconds, 60, '临时启动不应降低持久化的默认计时设置');
+
+  engine.setTimer(g, { action: 'reset', seconds: 1 }, 2000);
+  assert.equal(g.timer.durationSec, 5);
+  assert.equal(g.timer.remainingMs, 5000);
+  assert.equal(g.timer.running, false);
+  assert.equal(g.settings.timerSeconds, 5);
 });
 
 test('快照回滚只恢复牌局字段，不冲掉后台刚改的设置与密码无关字段', () => {
@@ -386,6 +401,99 @@ test('暂停中代发线索保持计时器冻结，继续后才恢复倒计时',
   engine.setPaused(g, false, 2000);
   assert.equal(g.timer.running, true);
   assert.equal(g.timer.endsAt, 2000 + g.timer.remainingMs);
+});
+
+test('三队出局队伍不能行动、被代发线索、打标签或被判胜', () => {
+  const g = makeGame({ settings: { teamMode: 'triad' }, startTeam: 'red' });
+  forceClue(g, '三队线索', 2, 'red');
+  const assassin = g.cards.find(c => c.role === 'assassin');
+  engine.revealCard(g, { index: assassin.index }, 'red');
+  assert.equal(g.turn, 'blue');
+  assert.deepEqual(g.eliminatedTeams, ['red']);
+  const otherIndex = g.cards.find(c => !c.revealed).index;
+  const frozen = JSON.stringify(g);
+
+  throwCode(() => engine.giveClue(g, { word: '亡者线索', number: 1, team: 'red', force: true }, 'host'), 'TEAM_ELIMINATED');
+  throwCode(() => engine.endTurn(g, { toTeam: 'red' }, 'host'), 'TEAM_ELIMINATED');
+  throwCode(() => engine.revealCard(g, { index: otherIndex }, 'red'), 'TEAM_ELIMINATED');
+  throwCode(() => engine.toggleTag(g, 'red', otherIndex, 'red'), 'TEAM_ELIMINATED');
+  throwCode(() => engine.forceOutcome(g, 'red'), 'TEAM_ELIMINATED');
+  assert.equal(JSON.stringify(g), frozen, '被拒绝的出局队操作不得改变牌局');
+
+  // 出局限制只针对参赛行动，不阻断主持人操作仍在场队伍或打调试标签。
+  engine.giveClue(g, { word: '蓝队线索', number: 1, team: 'blue' }, 'host');
+  assert.equal(g.clue.team, 'blue');
+  engine.toggleTag(g, 'red', otherIndex, 'host');
+  assert.deepEqual(g.cards[otherIndex].tags, ['red']);
+});
+
+test('改底牌只接受当前模式的身份，三队模式可设置绿队底牌', () => {
+  const g = makeGame();
+  const originalRole = g.cards[0].role;
+  throwCode(() => engine.setCardRole(g, 0, 'green'), 'INVALID_ROLE');
+  throwCode(() => engine.setCardRole(g, 0, 'unknown'), 'INVALID_ROLE');
+  assert.equal(g.cards[0].role, originalRole);
+
+  const triad = makeGame({ settings: { teamMode: 'triad' } });
+  engine.setCardRole(triad, 0, 'green');
+  assert.equal(triad.cards[0].role, 'green');
+  engine.setCardRole(triad, 1, 'neutral');
+  assert.equal(triad.cards[1].role, 'neutral');
+});
+
+test('盖回胜牌或取消结算后恢复获胜前计时，未启动的计时器不误启动', () => {
+  const g = makeGame({ settings: { autoStartTimerOnClue: true, timerSeconds: 60 } });
+  g.cards.forEach((c, i) => { c.role = i === 0 ? 'red' : i < 10 ? 'blue' : i < 24 ? 'neutral' : 'assassin'; });
+  g.initialCounts = { red: 1, blue: 9 };
+  engine.giveClue(g, { word: '恢复计时', number: 1 }, 'host');
+  engine.revealCard(g, { index: 0 }, 'red');
+  assert.equal(g.phase, 'over');
+  assert.equal(g.timer.running, false);
+  const remainingAtWin = g.timer.remainingMs;
+  assert.ok(remainingAtWin > 0);
+
+  const resumeAt = Date.now() + 1000;
+  engine.unrevealCard(g, 0, resumeAt);
+  assert.equal(g.phase, 'playing');
+  assert.equal(g.timer.running, true);
+  assert.equal(g.timer.remainingMs, remainingAtWin);
+  assert.equal(g.timer.endsAt, resumeAt + remainingAtWin);
+
+  engine.forceOutcome(g, 'red');
+  assert.equal(g.timer.running, false);
+  const remainingAtManualWin = g.timer.remainingMs;
+  const cancelAt = Date.now();
+  engine.forceOutcome(g, null);
+  assert.equal(g.timer.running, true);
+  assert.equal(g.timer.remainingMs, remainingAtManualWin);
+  assert.ok(g.timer.endsAt > cancelAt);
+
+  const neverStarted = makeGame({ settings: { autoStartTimerOnClue: false } });
+  forceClue(neverStarted, '不启动', 1);
+  assert.equal(neverStarted.timer.running, false);
+  engine.forceOutcome(neverStarted, 'red');
+  engine.forceOutcome(neverStarted, null);
+  assert.equal(neverStarted.timer.running, false);
+  assert.equal(neverStarted.timer.endsAt, null);
+});
+
+test('计时快照以剩余时长重锚，已耗尽的快照不会恢复为运行中', () => {
+  const base = 1700000000000;
+  const g = makeGame({ now: base, settings: { autoStartTimerOnClue: true, timerSeconds: 30 } });
+  engine.giveClue(g, { word: '快照计时', number: 1 }, 'host', base);
+  const snap = engine.takeSnapshot(g, base + 5000);
+  engine.applySnapshot(g, snap, base + 100000);
+  assert.equal(g.timer.running, true);
+  assert.equal(g.timer.remainingMs, 25000);
+  assert.equal(g.timer.endsAt, base + 125000);
+  assert.equal(g.timer.timedOut, false);
+
+  const exhausted = engine.takeSnapshot(g, base + 125000);
+  engine.applySnapshot(g, exhausted, base + 200000);
+  assert.equal(g.timer.running, false);
+  assert.equal(g.timer.endsAt, null);
+  assert.equal(g.timer.remainingMs, 0);
+  assert.equal(g.timer.timedOut, true, '撤销不能复活已到期的绝对时间戳');
 });
 
 

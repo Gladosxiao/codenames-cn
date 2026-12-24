@@ -44,7 +44,7 @@ const GAMEPLAY_FIELDS = [
   'guessesMade', 'maxGuesses', 'cards', 'score', 'scoreRecorded', 'lastAwardedWinner',
   'timer', 'paused', 'resumeTimerOnUnpause', 'lastRevealedIndex', 'round',
   'gamesFinished', 'initialCounts', 'packStats', 'keySeed', 'lastStartTeam',
-  'teamMode', 'teams', 'eliminatedTeams', 'elimination'
+  'teamMode', 'teams', 'eliminatedTeams', 'elimination', 'timerResumeAfterOver'
 ];
 
 function otherTeam(team, teams = CLASSIC_TEAMS) {
@@ -57,6 +57,12 @@ function activeTeams(game) {
   const teams = Array.isArray(game.teams) && game.teams.length ? game.teams : CLASSIC_TEAMS;
   const eliminated = new Set(game.eliminatedTeams || []);
   return teams.filter(team => !eliminated.has(team));
+}
+
+function assertNotEliminated(game, team) {
+  if (team && (game.eliminatedTeams || []).includes(team)) {
+    throw new GameError(`${teamLabel(team)}已在本局出局，请等待下一局`, 403, 'TEAM_ELIMINATED');
+  }
 }
 
 function normalizeGameTeams(game) {
@@ -293,6 +299,7 @@ function createGame(options) {
     gamesFinished: prev ? Number(prev.gamesFinished) || 0 : 0,
     paused: false,
     resumeTimerOnUnpause: false,
+    timerResumeAfterOver: false,
     lastRevealedIndex: null,
     timer,
     settings,
@@ -315,15 +322,34 @@ function createGame(options) {
   return game;
 }
 
-function takeSnapshot(game) {
+function takeSnapshot(game, now = Date.now()) {
   const snap = {};
   for (const k of GAMEPLAY_FIELDS) snap[k] = clone(game[k]);
+  if (snap.timer && snap.timer.running && snap.timer.endsAt != null) {
+    snap.__timerRemainingMs = Math.max(0, snap.timer.endsAt - now);
+  }
   return snap;
 }
 
-function applySnapshot(game, snap) {
+function applySnapshot(game, snap, now = Date.now()) {
   for (const k of GAMEPLAY_FIELDS) {
     if (k in snap) game[k] = clone(snap[k]);
+  }
+  if (!('timerResumeAfterOver' in snap)) game.timerResumeAfterOver = false;
+  // 撤销保存的是相对剩余时间；用当前时刻重锚，避免旧 endsAt 已过期而立即再次触发超时。
+  if (game.timer && game.timer.running) {
+    const stored = snap.__timerRemainingMs !== undefined ? snap.__timerRemainingMs : game.timer.remainingMs;
+    const remaining = Math.max(0, Number(stored) || 0);
+    if (remaining > 0) {
+      game.timer.remainingMs = remaining;
+      game.timer.endsAt = now + remaining;
+      game.timer.timedOut = false;
+    } else {
+      game.timer.running = false;
+      game.timer.endsAt = null;
+      game.timer.remainingMs = 0;
+      game.timer.timedOut = true;
+    }
   }
 }
 
@@ -400,6 +426,15 @@ function resetTurnState(game, now = Date.now()) {
   };
 }
 
+function ensureActiveTurn(game, now = Date.now()) {
+  if (game.phase !== 'playing') return;
+  const teams = game.teams || CLASSIC_TEAMS;
+  if (!teams.includes(game.turn) || (game.eliminatedTeams || []).includes(game.turn)) {
+    game.turn = nextActiveTeam(game, game.turn);
+    resetTurnState(game, now);
+  }
+}
+
 function endTurnInternal(game, reasonText, now = Date.now(), explicitToTeam = null, emitSignalFlag = true) {
   const from = game.turn;
   const to = explicitToTeam || nextActiveTeam(game, from);
@@ -415,6 +450,7 @@ function awardWin(game, winner, reason, detailText, now = Date.now()) {
   game.phase = 'over';
   game.winner = winner;
   game.winReason = reason;
+  game.timerResumeAfterOver = Boolean(game.timer.running && !game.paused);
   game.timer.running = false;
   game.timer.endsAt = null;
   game.timer.remainingMs = remainMs;
@@ -431,8 +467,19 @@ function awardWin(game, winner, reason, detailText, now = Date.now()) {
   emitSignal(game, reason === 'assassin' ? 'assassin' : 'win', { winner, team: winner });
 }
 
+function resumeTimerAfterOverIfNeeded(game, now = Date.now()) {
+  if (game.phase !== 'playing' || game.paused || !game.timerResumeAfterOver) return;
+  if (game.timer && game.timer.remainingMs > 0) {
+    game.timer.running = true;
+    game.timer.endsAt = now + game.timer.remainingMs;
+    game.timer.timedOut = false;
+  }
+  game.timerResumeAfterOver = false;
+}
+
 function giveClue(game, params, actor = 'host', now = Date.now()) {
   if (game.phase !== 'playing') throw new GameError('本局已经结束，请先开新一局', 409, 'GAME_OVER');
+  assertNotEliminated(game, actor);
   if (game.paused && actor !== 'host') throw new GameError('游戏暂停中，暂时不能发布线索', 409, 'PAUSED');
   const force = Boolean(params.force) && actor === 'host';
   const allowReplace = actor === 'host' && Boolean(params.replace);
@@ -441,6 +488,7 @@ function giveClue(game, params, actor = 'host', now = Date.now()) {
   const targetTeam = actor === 'host' && teams.includes(params.team)
     ? params.team
     : game.turn;
+  assertNotEliminated(game, targetTeam);
   if (teams.includes(actor) && targetTeam !== actor) {
     throw new GameError('只能在自己队伍回合发布线索', 403, 'NOT_YOUR_TURN');
   }
@@ -504,6 +552,7 @@ function giveClue(game, params, actor = 'host', now = Date.now()) {
 
 function revealCard(game, params, actor = 'host', now = Date.now()) {
   if (game.phase !== 'playing') throw new GameError('本局已经结束，请先开新一局', 409, 'GAME_OVER');
+  assertNotEliminated(game, actor);
   const force = Boolean(params.force) && actor === 'host';
   if (game.paused && !force && actor !== 'host') {
     throw new GameError('游戏暂停中，不能翻牌', 409, 'PAUSED');
@@ -594,9 +643,12 @@ function revealCard(game, params, actor = 'host', now = Date.now()) {
 
 function endTurn(game, params = {}, actor = 'host', now = Date.now()) {
   if (game.phase !== 'playing') throw new GameError('本局已经结束', 409, 'GAME_OVER');
+  assertNotEliminated(game, actor);
   if (game.paused && actor !== 'host') throw new GameError('游戏暂停中', 409, 'PAUSED');
   const teams = game.teams || CLASSIC_TEAMS;
-  const toTeam = teams.includes(params.toTeam) ? params.toTeam : nextActiveTeam(game);
+  const requestedTeam = teams.includes(params.toTeam) ? params.toTeam : null;
+  assertNotEliminated(game, requestedTeam);
+  const toTeam = requestedTeam || nextActiveTeam(game);
   endTurnInternal(game, params.reason || (params.toTeam ? `裁判切换回合至${teamLabel(toTeam)}` : '手动结束回合'), now, toTeam);
   return { turn: game.turn };
 }
@@ -641,7 +693,6 @@ function setTimer(game, params = {}, now = Date.now()) {
     const base = rem > 0 ? rem : (t.durationSec || game.settings.timerSeconds) * 1000;
     t.running = true;
     t.durationSec = customSec || t.durationSec || game.settings.timerSeconds;
-    if (customSec) game.settings.timerSeconds = customSec;
     t.remainingMs = base;
     t.endsAt = now + base;
     t.timedOut = false;
@@ -652,7 +703,8 @@ function setTimer(game, params = {}, now = Date.now()) {
     t.endsAt = null;
     pushHistory(game, 'timer', '计时器暂停', 'host');
   } else if (action === 'reset') {
-    const dur = Math.round(clampNumber(params.seconds, 5, 3600, t.durationSec || game.settings.timerSeconds));
+    const requested = params.seconds !== undefined ? params.seconds : (t.durationSec || game.settings.timerSeconds);
+    const dur = Math.round(clampNumber(requested, 5, 3600, game.settings.timerSeconds || 90));
     t.durationSec = dur;
     game.settings.timerSeconds = dur;
     t.running = false;
@@ -726,6 +778,8 @@ function unrevealCard(game, index, now = Date.now()) {
     const still = game.cards.filter(c => c.revealed).sort((a, b) => (b.revealedAt || 0) - (a.revealedAt || 0));
     game.lastRevealedIndex = still.length ? still[0].index : null;
   }
+  ensureActiveTurn(game, now);
+  resumeTimerAfterOverIfNeeded(game, now);
   pushHistory(game, 'debug', `裁判将「${card.word}」盖回未翻开状态`, 'host', { index: idx });
   pushAudit(game, `调试盖回卡牌 #${idx}「${card.word}」（原身份 ${card.role}）`, 'host');
   emitSignal(game, 'undo', { index: idx });
@@ -734,7 +788,10 @@ function unrevealCard(game, index, now = Date.now()) {
 function setCardRole(game, index, role) {
   const idx = Number(index);
   if (!Number.isInteger(idx) || idx < 0 || idx >= game.cards.length) throw new GameError('卡牌序号不合法');
-  if (!ROLES.includes(role)) throw new GameError('身份必须是 red / blue / neutral / assassin');
+  const teams = game.teams || CLASSIC_TEAMS;
+  const validRole = ROLES.includes(role) &&
+    (role === 'neutral' || role === 'assassin' || teams.includes(role));
+  if (!validRole) throw new GameError('身份必须是当前模式的队伍、平民或刺客', 400, 'INVALID_ROLE');
   const card = game.cards[idx];
   const oldRole = card.role;
   card.role = role;
@@ -758,11 +815,14 @@ function forceOutcome(game, winner) {
     game.phase = 'playing';
     game.winner = null;
     game.winReason = null;
+    ensureActiveTurn(game, now);
+    resumeTimerAfterOverIfNeeded(game, now);
     pushHistory(game, 'debug', '裁判取消了本局结束状态，游戏继续', 'host');
     emitSignal(game, 'resume', {});
     return;
   }
   if (!(game.teams || CLASSIC_TEAMS).includes(winner)) throw new GameError('winner 必须是当前队伍之一或 null');
+  assertNotEliminated(game, winner);
   if (game.phase === 'over' && game.winner === winner) return;
   if (game.phase === 'over' && game.winner !== winner) {
     if (game.scoreRecorded && game.lastAwardedWinner && game.score[game.lastAwardedWinner] > 0) {
@@ -772,12 +832,14 @@ function forceOutcome(game, winner) {
     game.lastAwardedWinner = null;
     game.phase = 'playing';
     game.winner = null;
+    resumeTimerAfterOverIfNeeded(game, now);
   }
   awardWin(game, winner, 'manual', '由裁判直接判定胜负。', now);
 }
 
 function toggleTag(game, team, index, actor = team) {
   if (!(game.teams || CLASSIC_TEAMS).includes(team)) throw new GameError('只有当前模式的队伍可以打标签');
+  assertNotEliminated(game, actor);
   if (!game.settings.allowCaptainTag && actor !== 'host') {
     throw new GameError('主持人已关闭队长讨论标签功能', 403, 'TAG_DISABLED');
   }

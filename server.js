@@ -45,16 +45,22 @@ function readJsonBody(req, maxBytes = 256 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
+    let tooLarge = false;
     req.on('data', chunk => {
+      if (tooLarge) return;
       size += chunk.length;
       if (size > maxBytes) {
-        reject(new GameError('请求体过大（上限 256KB）', 413, 'BODY_TOO_LARGE'));
-        req.destroy();
+        tooLarge = true;
+        chunks.length = 0;
+        reject(new GameError(`请求体过大（上限 ${Math.round(maxBytes / 1024)}KB）`, 413, 'BODY_TOO_LARGE'));
+        // 不销毁入站流：继续排空并丢弃剩余字节，才能把可读的 413 响应完整送回客户端。
+        req.resume();
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (tooLarge) return;
       if (!chunks.length) return resolve({});
       const contentType = String(req.headers['content-type'] || '').toLowerCase();
       if (!contentType.startsWith('application/json')) {
@@ -292,6 +298,7 @@ function createApp(options = {}) {
         let kind = 'public';
         let team = null;
         let sessionToken = null;
+        let viewerName = '';
 
         if (view === 'host') {
           requireHost(req);
@@ -306,6 +313,7 @@ function createApp(options = {}) {
           kind = 'operative';
           team = auth.session.team;
           sessionToken = auth.token;
+          viewerName = auth.session.displayName || '';
         }
 
         res.writeHead(200, {
@@ -315,7 +323,7 @@ function createApp(options = {}) {
           'X-Accel-Buffering': 'no'
         });
         res.write('retry: 3000\n: connected\n\n');
-        const id = service.addSseClient({ res, kind, team, sessionToken, ip });
+        const id = service.addSseClient({ res, kind, team, sessionToken, viewerName, ip });
         if (!id) return;
         const onClose = () => service.removeSseClient(id);
         req.on('close', onClose);
